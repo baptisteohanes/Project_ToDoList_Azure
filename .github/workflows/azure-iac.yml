@@ -1,23 +1,52 @@
 name: Azure IaC
-run-name: "${{ github.event_name == 'workflow_dispatch' && 'Verify' || 'Deploy' }} Azure IaC on ${{ github.ref_name }}"
+run-name: "${{ github.event_name == 'workflow_dispatch' && 'Manual' || 'Post-merge' }} Azure IaC validation on ${{ github.ref_name }}"
 
 on:
-  pull_request:
+  push:
     branches: [main, dev]
-    types: [closed]
   workflow_dispatch:
 
-permissions:
-  contents: read
-  id-token: write
-
 jobs:
-  azure:
-    if: >-
-      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event.pull_request.merged == true && github.event.pull_request.base.ref == github.ref_name))
+  verify-source:
     runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Verify target branch and merge
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/heads/main && "$GITHUB_REF" != refs/heads/dev ]]; then
+            echo "::error::Only the main and dev branches can run Azure validation."
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            exit 0
+          fi
+          if [[ "$GITHUB_EVENT_NAME" != push ]] || ! jq -e '
+            .created == false and .deleted == false and .forced == false and
+            .ref == env.GITHUB_REF and .after == env.GITHUB_SHA
+          ' "$GITHUB_EVENT_PATH" >/dev/null; then
+            echo "::error::Expected a non-forced update to an existing branch."
+            exit 1
+          fi
+          if ! gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls?per_page=100" |
+            jq -se 'any(.[][];
+              .merged_at != null and .merge_commit_sha == env.GITHUB_SHA and
+              .base.repo.full_name == env.GITHUB_REPOSITORY and .base.ref == env.GITHUB_REF_NAME
+            )' >/dev/null; then
+            echo "::error::Could not verify a merged PR for this exact commit and base branch."
+            exit 1
+          fi
+
+  azure:
+    needs: verify-source
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     environment: ${{ github.ref_name == 'main' && 'Prod' || 'Dev' }}
     concurrency:
       group: azure-iac-${{ github.ref_name }}-${{ github.event_name }}
@@ -31,7 +60,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
