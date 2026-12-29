@@ -1,5 +1,5 @@
 name: Azure IaC
-run-name: "${{ github.event_name == 'workflow_dispatch' && 'Manual' || 'Post-merge' }} Azure IaC validation on ${{ github.ref_name }}"
+run-name: "${{ github.event_name == 'workflow_dispatch' && 'Manual validation' || 'Post-merge deployment' }} of Azure IaC on ${{ github.ref_name }}"
 
 on:
   push:
@@ -85,7 +85,7 @@ jobs:
         run: az deployment group validate --resource-group "$RG" --template-file infra/main.bicep --output none
 
       - name: Deploy Bicep
-        if: false
+        if: success() && github.event_name == 'push'
         run: >-
           az deployment group create --resource-group "$RG" --template-file infra/main.bicep
           --name "iac-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --mode Incremental --output none
