@@ -1,0 +1,260 @@
+using TodoApi.Auth;
+using TodoApi.Data;
+
+namespace TodoApi.Services;
+
+/// <summary>Everything private to a user: profile, sidebar layout, categories and My Day.</summary>
+public sealed class WorkspaceService(IDocumentStore store, TimeProvider clock)
+{
+    private const int MaxGroups = 50;
+    private const int MaxCategories = 100;
+
+    public async Task<WorkspaceDto> GetAsync(CurrentUser user)
+    {
+        var profile = await GetProfileAsync(user);
+        var placements = profile.Lists.ToDictionary(p => p.ListId, p => p.GroupId);
+
+        // The profile only says which lists to look at; membership is decided by the list documents.
+        var listsTask = store.QueryAsync<ListDocument>(Collection.Lists, "list", [profile.DefaultListId, .. placements.Keys]);
+        var categoriesTask = GetCategoriesAsync(user);
+        var myDayTask = store.QueryAsync<MyDayDocument>(Collection.Users, "myDay", [user.Id]);
+        await Task.WhenAll(listsTask, categoriesTask, myDayTask);
+
+        var lists = (await listsTask).Where(l => l.HasMember(user.Id)).ToDictionary(l => l.Id);
+        var tasks = await GetTasksAsync(lists.Keys);
+        var categories = await categoriesTask;
+
+        var ownIds = categories.Select(c => c.Id).ToHashSet();
+        var foreignIds = tasks.SelectMany(t => t.CategoryIds).Where(id => !ownIds.Contains(id)).Distinct().ToList();
+        if (foreignIds.Count > 0)
+        {
+            categories.AddRange(await store.FindCategoriesAsync(foreignIds));
+        }
+
+        return new(
+            UserDto.From(user),
+            profile.Groups,
+            [.. new[] { profile.DefaultListId }.Concat(profile.Lists.Select(p => p.ListId))
+                .Where(lists.ContainsKey)
+                .Select(id => ListDto.From(lists[id], user, placements.GetValueOrDefault(id)))],
+            [.. tasks.Select(TaskDto.From)],
+            [.. categories.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).Select(c => CategoryDto.From(c, user))],
+            [.. (await myDayTask).Select(d => new MyDayDto(d.TaskId, d.Date))]);
+    }
+
+    /// <summary>Returns the profile, creating it along with the default "Tasks" list on first use.</summary>
+    public async Task<ProfileDocument> GetProfileAsync(CurrentUser user)
+    {
+        var existing = await ReadProfileAsync(user);
+        if (existing is not null)
+        {
+            return existing;
+        }
+
+        // Fixed ids make concurrent first requests converge on the same documents.
+        var listId = $"default-{user.Id}";
+        await CreateIfMissingAsync(Collection.Lists, new ListDocument
+        {
+            Id = listId,
+            Pk = listId,
+            Name = "Tasks",
+            OwnerId = user.Id,
+            IsDefault = true,
+            Members = [new(user.Id, user.Name, user.Email)],
+        });
+        await CreateIfMissingAsync(Collection.Users, new ProfileDocument
+        {
+            Id = ProfileDocument.DocumentId,
+            Pk = user.Id,
+            DefaultListId = listId,
+        });
+        return await ReadProfileAsync(user) ?? throw new InvalidOperationException("The profile was not created.");
+    }
+
+    public async Task<ProfileDocument> UpdateProfileAsync(CurrentUser user, Action<ProfileDocument> change)
+    {
+        await GetProfileAsync(user);
+        return await store.MutateAsync(Collection.Users, user.Id, ProfileDocument.DocumentId, change)
+            ?? throw ApiException.NotFound("Profile");
+    }
+
+    public async Task<Group> CreateGroupAsync(CurrentUser user, GroupRequest request)
+    {
+        var group = new Group(NewId(), Validate.Text(request.Name, "name", 100));
+        await UpdateProfileAsync(user, profile =>
+        {
+            if (profile.Groups.Count >= MaxGroups)
+            {
+                throw ApiException.LimitReached($"You can have up to {MaxGroups} groups.");
+            }
+
+            profile.Groups.Add(group);
+        });
+        return group;
+    }
+
+    public async Task<Group> RenameGroupAsync(CurrentUser user, string groupId, GroupRequest request)
+    {
+        var group = new Group(groupId, Validate.Text(request.Name, "name", 100));
+        await UpdateProfileAsync(user, profile =>
+        {
+            var index = profile.Groups.FindIndex(g => g.Id == groupId);
+            if (index < 0)
+            {
+                throw ApiException.NotFound("Group");
+            }
+
+            profile.Groups[index] = group;
+        });
+        return group;
+    }
+
+    /// <summary>Removes the group only; its lists are kept, ungrouped.</summary>
+    public Task DeleteGroupAsync(CurrentUser user, string groupId) => UpdateProfileAsync(user, profile =>
+    {
+        profile.Groups.RemoveAll(g => g.Id == groupId);
+        profile.Lists = [.. profile.Lists.Select(p => p.GroupId == groupId ? p with { GroupId = null } : p)];
+    });
+
+    /// <summary>
+    /// Applies a new order for groups and lists. Unknown ids are ignored and omitted ones are kept at the end,
+    /// so a stale client can never drop something from the sidebar.
+    /// </summary>
+    public Task ArrangeSidebarAsync(CurrentUser user, SidebarRequest request) => UpdateProfileAsync(user, profile =>
+    {
+        var groups = profile.Groups.ToDictionary(g => g.Id);
+        var orderedGroups = (request.Groups ?? [])
+            .Where(id => id is not null && groups.ContainsKey(id)).Distinct().Select(id => groups[id]).ToList();
+        profile.Groups = [.. orderedGroups, .. profile.Groups.Except(orderedGroups)];
+
+        var known = profile.Lists.Select(p => p.ListId).ToHashSet();
+        var orderedLists = (request.Lists ?? [])
+            .Where(p => p?.ListId is not null && known.Contains(p.ListId))
+            .DistinctBy(p => p.ListId)
+            .Select(p => p with { GroupId = p.GroupId is not null && groups.ContainsKey(p.GroupId) ? p.GroupId : null })
+            .ToList();
+        var placed = orderedLists.Select(p => p.ListId).ToHashSet();
+        profile.Lists = [.. orderedLists, .. profile.Lists.Where(p => !placed.Contains(p.ListId))];
+    });
+
+    public async Task<CategoryDto> CreateCategoryAsync(CurrentUser user, CategoryRequest request)
+    {
+        var name = Validate.Text(request.Name, "name", 50);
+        var color = Validate.Color(request.Color);
+        var existing = await GetCategoriesAsync(user);
+        if (existing.Count >= MaxCategories)
+        {
+            throw ApiException.LimitReached($"You can have up to {MaxCategories} categories.");
+        }
+
+        EnsureUniqueName(existing, name);
+        return CategoryDto.From(await store.CreateAsync(Collection.Users, new CategoryDocument
+        {
+            Id = NewId(),
+            Pk = user.Id,
+            Name = name,
+            Color = color,
+        }), user);
+    }
+
+    public async Task<CategoryDto> UpdateCategoryAsync(CurrentUser user, string categoryId, CategoryRequest request)
+    {
+        var name = Validate.Text(request.Name, "name", 50);
+        var color = Validate.Color(request.Color);
+        var existing = await GetCategoriesAsync(user);
+        RequireOwnCategory(existing, categoryId);
+        EnsureUniqueName(existing.Where(c => c.Id != categoryId), name);
+        var updated = await store.MutateAsync<CategoryDocument>(Collection.Users, user.Id, categoryId, category =>
+        {
+            category.Name = name;
+            category.Color = color;
+        });
+        return CategoryDto.From(updated ?? throw ApiException.NotFound("Category"), user);
+    }
+
+    /// <summary>Tasks may keep the id; it no longer resolves, so the category disappears from them.</summary>
+    public async Task DeleteCategoryAsync(CurrentUser user, string categoryId)
+    {
+        RequireOwnCategory(await GetCategoriesAsync(user), categoryId);
+        await store.DeleteAsync(Collection.Users, user.Id, categoryId);
+    }
+
+    public async Task<MyDayDto> AddToMyDayAsync(CurrentUser user, string taskId, MyDayRequest request)
+    {
+        var date = request.Date ?? throw ApiException.BadRequest("'date' is required.");
+        var utcToday = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime);
+        if (Math.Abs(date.DayNumber - utcToday.DayNumber) > 1)
+        {
+            throw ApiException.BadRequest("'date' must be today in your time zone.");
+        }
+
+        var listId = Validate.Text(request.ListId, "listId", 100);
+        await store.RequireListAsync(user, listId);
+        await store.RequireTaskAsync(listId, taskId);
+        await store.UpsertAsync(Collection.Users, new MyDayDocument
+        {
+            Id = MyDayDocument.IdFor(taskId),
+            Pk = user.Id,
+            TaskId = taskId,
+            Date = date,
+        });
+        return new(taskId, date);
+    }
+
+    public Task RemoveFromMyDayAsync(CurrentUser user, string taskId) =>
+        store.DeleteAsync(Collection.Users, user.Id, MyDayDocument.IdFor(taskId));
+
+    internal static string NewId() => Guid.NewGuid().ToString("N");
+
+    private async Task<List<TaskDocument>> GetTasksAsync(IReadOnlyCollection<string> listIds)
+    {
+        var tasks = await store.QueryAsync<TaskDocument>(Collection.Lists, "task", listIds);
+        var interrupted = tasks.Where(t => t.IsMoveInterrupted(clock.GetUtcNow())).ToList();
+        if (interrupted.Count > 0)
+        {
+            foreach (var task in interrupted)
+            {
+                await store.FinishMoveAsync(task);
+            }
+
+            tasks = await store.QueryAsync<TaskDocument>(Collection.Lists, "task", listIds);
+        }
+
+        // During a move, the task briefly exists in both lists.
+        return [.. tasks.OrderBy(t => t.Move is not null).DistinctBy(t => t.Id)];
+    }
+
+    private Task<List<CategoryDocument>> GetCategoriesAsync(CurrentUser user) =>
+        store.QueryAsync<CategoryDocument>(Collection.Users, "category", [user.Id]);
+
+    private static void EnsureUniqueName(IEnumerable<CategoryDocument> categories, string name)
+    {
+        if (categories.Any(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new ApiException(409, "duplicate_category", "You already have a category with this name.");
+        }
+    }
+
+    // The partition also holds the profile and My Day entries, which must not be reachable by id here.
+    private static void RequireOwnCategory(List<CategoryDocument> own, string categoryId)
+    {
+        if (own.All(c => c.Id != categoryId))
+        {
+            throw ApiException.NotFound("Category");
+        }
+    }
+
+    private Task<ProfileDocument?> ReadProfileAsync(CurrentUser user) =>
+        store.ReadAsync<ProfileDocument>(Collection.Users, user.Id, ProfileDocument.DocumentId);
+
+    private async Task CreateIfMissingAsync<T>(Collection collection, T document) where T : Document
+    {
+        try
+        {
+            await store.CreateAsync(collection, document);
+        }
+        catch (ConcurrencyException)
+        {
+        }
+    }
+}

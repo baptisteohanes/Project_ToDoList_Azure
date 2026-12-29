@@ -1,0 +1,10 @@
+bin/
+obj/
+node_modules/
+local.settings.json
+*.user
+.vs/
+.DS_Store
+.azurite/
+infra/*.json
+!infra/bicepconfig.json
