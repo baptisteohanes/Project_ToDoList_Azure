@@ -51,7 +51,7 @@ GitHub Actions does the deployment, to two independent environments:
 
 Each merge runs the tests, then deploys the infrastructure, the API and the site, and checks that they answer. A direct push to these branches is not deployed. Running the *Azure IaC* workflow by hand on one of them only runs the tests and validates the infrastructure, without deploying anything.
 
-To set up an environment, follow these steps in order. The examples are for `Dev`; for `Prod`, replace `Dev` with `Prod`, and the `dev` branch with `main`. Run the commands in Bash, from a clone of the repository.
+To set up an environment, follow these steps in order. The examples are for `Dev`. For `Prod`, replace `Dev` with `Prod` and the `dev` branch with `main`, and set `rg` to a separate resource group, such as `rg-sbx-todolist-prod`. Run the commands in Bash, from a clone of the repository.
 
 1. [Prepare Azure](#1-prepare-azure)
 2. [Configure the GitHub environment](#2-configure-the-github-environment)
