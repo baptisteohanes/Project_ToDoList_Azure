@@ -64,10 +64,13 @@ Until this is done, the site is online but nobody can sign in. It needs an accou
 ```bash
 az login
 az deployment group create -g rg-sbx-todolist-dev -f infra/identity.bicep \
+  --parameters appEnvironment="$(gh variable get APP_ENVIRONMENT --env Dev)" \
   --query properties.outputs.clientId.value -o tsv
 gh variable set ENTRA_CLIENT_ID --env Dev --body <client id printed above>
 gh run rerun <id of the last deployment run>
 ```
+
+The app registration is named after the environment too, such as "To Do (Dev)", so set `APP_ENVIRONMENT` first. To rename an existing registration, run the `az deployment` command again: it updates the registration in place, and the client id stays the same.
 
 ## Local development
 
