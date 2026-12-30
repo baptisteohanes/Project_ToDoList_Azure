@@ -9,6 +9,9 @@ param displayName string = 'To Do'
 @minLength(1)
 param appEnvironment string
 
+@description('Custom domain of the site, if any. Same value as the CUSTOM_DOMAIN variable of the GitHub environment.')
+param customDomain string = ''
+
 var suffix = uniqueString(resourceGroup().id)
 var fullDisplayName = '${displayName} (${appEnvironment})'
 // Identifies the registration: keep it unchanged, so that a deployment updates the existing one instead of creating another.
@@ -19,14 +22,17 @@ resource site 'Microsoft.Web/staticSites@2024-04-01' existing = {
   name: 'stapp-todo-${suffix}'
 }
 
-var siteUrl = 'https://${site.properties.defaultHostname}'
+var siteUrls = concat(
+  ['https://${site.properties.defaultHostname}'],
+  empty(customDomain) ? [] : ['https://${toLower(customDomain)}']
+)
 
 module registration 'modules/app-registration.bicep' = {
   name: 'app-registration'
   params: {
     uniqueName: uniqueName
     displayName: fullDisplayName
-    siteUrl: siteUrl
+    siteUrls: siteUrls
   }
 }
 
@@ -36,7 +42,7 @@ module identifier 'modules/app-registration.bicep' = {
   params: {
     uniqueName: uniqueName
     displayName: fullDisplayName
-    siteUrl: siteUrl
+    siteUrls: siteUrls
     identifierUris: ['api://${registration.outputs.clientId}']
   }
 }
