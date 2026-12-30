@@ -156,7 +156,6 @@ jobs:
           action: upload
           app_location: frontend
           skip_app_build: true
-          skip_api_build: true
 
       - name: Check the deployment
         if: success() && github.event_name == 'push'
