@@ -41,6 +41,17 @@ jobs:
             exit 1
           fi
 
+      # This job has no environment, so the variable only has a value here if it is set for the repository or organization.
+      - name: Check the scope of the resource group variable
+        shell: bash
+        env:
+          SHARED_RG: ${{ vars.AZURE_RESOURCE_GROUP }}
+        run: |
+          if [[ -n "$SHARED_RG" ]]; then
+            echo "::error::AZURE_RESOURCE_GROUP must only be set in the GitHub environments, not for the repository or organization. See the README."
+            exit 1
+          fi
+
   build:
     needs: verify-source
     permissions:
@@ -62,7 +73,6 @@ jobs:
       ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
       ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       RG: ${{ vars.AZURE_RESOURCE_GROUP }}
-      STAGE: ${{ github.ref_name == 'main' && 'prod' || 'dev' }}
       # Internal Microsoft subscriptions, such as the current one, do not support the free tier of Cosmos DB.
       COSMOS_FREE_TIER: ${{ vars.COSMOS_FREE_TIER || 'false' }}
       ENTRA_CLIENT_ID: ${{ vars.ENTRA_CLIENT_ID }}
@@ -83,18 +93,17 @@ jobs:
       - name: Check Azure target
         shell: bash
         run: |
-          expected="rg-sbx-todolist-$STAGE"
-          if [[ "$RG" != "$expected" ]]; then
-            echo "::error::Expected resource group $expected, got $RG"
+          if [[ -z "$RG" ]]; then
+            echo "::error::AZURE_RESOURCE_GROUP is not set for this environment. See the README."
             exit 1
           fi
           az account show | jq -e --arg sub "$ARM_SUBSCRIPTION_ID" --arg tenant "$ARM_TENANT_ID" \
             '.id == $sub and .tenantId == $tenant' >/dev/null
-          az group show --subscription "$ARM_SUBSCRIPTION_ID" --name "$RG" --query id -o tsv
+          az group show --subscription "$ARM_SUBSCRIPTION_ID" --name="$RG" --query id -o tsv
 
       - name: Validate Bicep
         run: >-
-          az deployment group validate --resource-group "$RG" --template-file infra/main.bicep
+          az deployment group validate --resource-group="$RG" --template-file infra/main.bicep
           --parameters cosmosFreeTier="$COSMOS_FREE_TIER" entraClientId="$ENTRA_CLIENT_ID"
           customDomain="$CUSTOM_DOMAIN" --output none
 
@@ -103,7 +112,7 @@ jobs:
         if: success() && github.event_name == 'push'
         shell: bash
         run: |
-          az deployment group create --resource-group "$RG" --template-file infra/main.bicep \
+          az deployment group create --resource-group="$RG" --template-file infra/main.bicep \
             --parameters cosmosFreeTier="$COSMOS_FREE_TIER" entraClientId="$ENTRA_CLIENT_ID" customDomain="$CUSTOM_DOMAIN" \
             --name "iac-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --mode Incremental \
             --query properties.outputs --output json > outputs.json
@@ -113,7 +122,7 @@ jobs:
         if: success() && github.event_name == 'push'
         shell: bash
         run: |
-          az resource list --resource-group "$RG" --query "[?type=='Microsoft.Storage/storageAccounts' || type=='Microsoft.DocumentDB/databaseAccounts'].id" -o tsv > ids.txt
+          az resource list --resource-group="$RG" --query "[?type=='Microsoft.Storage/storageAccounts' || type=='Microsoft.DocumentDB/databaseAccounts'].id" -o tsv > ids.txt
           while read -r id; do
             access=$(az resource show --ids "$id" --query properties.publicNetworkAccess -o tsv < /dev/null)
             echo "$id: $access"
@@ -137,7 +146,7 @@ jobs:
         run: |
           # The app restarts after its settings are deployed, and refuses uploads until its identity is available again.
           for attempt in {1..5}; do
-            if az functionapp deployment source config-zip --resource-group "$RG" --name "$API_NAME" \
+            if az functionapp deployment source config-zip --resource-group="$RG" --name "$API_NAME" \
               --src package/api.zip --output none; then
               exit 0
             fi
@@ -162,7 +171,7 @@ jobs:
           fi
           jq -n --arg api "$API_URL" --arg client "$ENTRA_CLIENT_ID" --arg environment "$APP_ENVIRONMENT" \
             '{auth: "entra", clientId: $client, apiBaseUrl: $api, environment: $environment}' > frontend/config.json
-          token=$(az staticwebapp secrets list --resource-group "$RG" --name "$SITE_NAME" --query properties.apiKey -o tsv)
+          token=$(az staticwebapp secrets list --resource-group="$RG" --name "$SITE_NAME" --query properties.apiKey -o tsv)
           echo "::add-mask::$token"
           echo "token=$token" >> "$GITHUB_OUTPUT"
 
