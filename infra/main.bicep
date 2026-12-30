@@ -10,8 +10,8 @@ param staticSiteLocation string = 'westeurope'
 @description('Client id of the app registration created by identity.bicep. Until it is set, the API refuses every request.')
 param entraClientId string = ''
 
-@description('Uses the free tier of Cosmos DB, limited to one account per subscription. Otherwise the account is serverless. Cannot be changed later.')
-param cosmosFreeTier bool = true
+@description('Uses the free tier of Cosmos DB: one account per subscription, and not on internal Microsoft subscriptions. Otherwise the account is serverless. Cannot be changed later.')
+param cosmosFreeTier bool = false
 
 @description('.NET version of the Functions runtime. Must match TargetFramework in api/TodoApi.csproj.')
 param dotnetVersion string = '11.0'
