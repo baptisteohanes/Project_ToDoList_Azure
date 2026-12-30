@@ -2,10 +2,16 @@
 // Deployed once by hand, after main.bicep, because it needs directory permissions that the pipeline does not have. See the README.
 targetScope = 'resourceGroup'
 
-@description('Name shown to people when they sign in.')
+@description('Name shown to people when they sign in, before the environment.')
 param displayName string = 'To Do'
 
+@description('Environment added to the name, such as "To Do (Dev)". Same value as the APP_ENVIRONMENT variable of the GitHub environment.')
+@minLength(1)
+param appEnvironment string
+
 var suffix = uniqueString(resourceGroup().id)
+var fullDisplayName = '${displayName} (${appEnvironment})'
+// Identifies the registration: keep it unchanged, so that a deployment updates the existing one instead of creating another.
 var uniqueName = 'todo-${suffix}'
 
 // Same name as in main.bicep.
@@ -19,7 +25,7 @@ module registration 'modules/app-registration.bicep' = {
   name: 'app-registration'
   params: {
     uniqueName: uniqueName
-    displayName: displayName
+    displayName: fullDisplayName
     siteUrl: siteUrl
   }
 }
@@ -29,7 +35,7 @@ module identifier 'modules/app-registration.bicep' = {
   name: 'app-registration-identifier'
   params: {
     uniqueName: uniqueName
-    displayName: displayName
+    displayName: fullDisplayName
     siteUrl: siteUrl
     identifierUris: ['api://${registration.outputs.clientId}']
   }
