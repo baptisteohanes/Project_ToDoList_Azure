@@ -1,14 +1,19 @@
 // App registration that lets people sign in with a Microsoft account.
-// Deployed once by hand, because it needs directory permissions that the pipeline does not have. See the README.
+// Deployed once by hand, after main.bicep, because it needs directory permissions that the pipeline does not have. See the README.
 targetScope = 'resourceGroup'
-
-@description('Address of the site: the siteUrl output of main.bicep.')
-param siteUrl string
 
 @description('Name shown to people when they sign in.')
 param displayName string = 'To Do'
 
-var uniqueName = 'todo-${uniqueString(resourceGroup().id)}'
+var suffix = uniqueString(resourceGroup().id)
+var uniqueName = 'todo-${suffix}'
+
+// Same name as in main.bicep.
+resource site 'Microsoft.Web/staticSites@2024-04-01' existing = {
+  name: 'stapp-todo-${suffix}'
+}
+
+var siteUrl = 'https://${site.properties.defaultHostname}'
 
 module registration 'modules/app-registration.bicep' = {
   name: 'app-registration'

@@ -50,12 +50,12 @@ The API reaches Storage and Cosmos DB over their public endpoints, protected by 
 
 ### Turning on sign-in (once per environment)
 
-Until this is done, the site is online but nobody can sign in. It needs an account allowed to create app registrations, and the [Azure](https://learn.microsoft.com/cli/azure/install-azure-cli) and [GitHub](https://cli.github.com) CLIs. The site address is in the summary of the deployment run.
+Until this is done, the site is online but nobody can sign in. It needs an account allowed to create app registrations, and the [Azure](https://learn.microsoft.com/cli/azure/install-azure-cli) and [GitHub](https://cli.github.com) CLIs. Deploy the environment first: the address of its site is part of the registration.
 
 ```bash
 az login
 az deployment group create -g rg-sbx-todolist-dev -f infra/identity.bicep \
-  -p siteUrl=https://<site address> --query properties.outputs.clientId.value -o tsv
+  --query properties.outputs.clientId.value -o tsv
 gh variable set ENTRA_CLIENT_ID --env Dev --body <client id printed above>
 gh run rerun <id of the last deployment run>
 ```
