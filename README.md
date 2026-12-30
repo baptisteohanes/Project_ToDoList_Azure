@@ -46,6 +46,8 @@ Merging a pull request into `dev` or `main` tests, then deploys the infrastructu
 
 The identity used by the pipeline (`AZURE_CLIENT_ID`) needs, on the resource group, **Contributor** and **Role Based Access Control Administrator** (to give the API access to its storage).
 
+The API reaches Storage and Cosmos DB over their public endpoints, protected by its managed identity. A policy that disables public network access needs an exemption on the resource group.
+
 ### Turning on sign-in (once per environment)
 
 Until this is done, the site is online but nobody can sign in. It needs an account allowed to create app registrations, and the [Azure](https://learn.microsoft.com/cli/azure/install-azure-cli) and [GitHub](https://cli.github.com) CLIs. The site address is in the summary of the deployment run.
