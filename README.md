@@ -51,7 +51,7 @@ GitHub Actions does the deployment, to two independent environments:
 
 Each merge runs the tests, then deploys the infrastructure, the API and the site, and checks that they answer. A direct push to these branches is not deployed. Running the *Azure IaC* workflow by hand on one of them only runs the tests and validates the infrastructure, without deploying anything.
 
-To set up an environment, follow these steps in order. The examples are for `Dev`; for `Prod`, replace `Dev` with `Prod` and `rg-sbx-todolist-dev` with `rg-sbx-todolist-prod`. Run the commands in Bash, from a clone of the repository.
+To set up an environment, follow these steps in order. The examples are for `Dev`; for `Prod`, replace `Dev` with `Prod`, `rg-sbx-todolist-dev` with `rg-sbx-todolist-prod`, and the `dev` branch with `main`. Run the commands in Bash, from a clone of the repository.
 
 1. [Prepare Azure](#1-prepare-azure)
 2. [Configure the GitHub environment](#2-configure-the-github-environment)
@@ -195,7 +195,7 @@ The site can also be reached at a subdomain that you own, such as `todo.example.
    gh run rerun <id of the last deployment run>
    ```
 
-4. Run the `az deployment` command of [step 4](#4-turn-on-sign-in) again, so that people can sign in from the new address.
+4. Run the `az deployment` command of [Turn on sign-in](#4-turn-on-sign-in) again, so that people can sign in from the new address.
 
 The default address keeps working. After changing or deleting the variable, repeat steps 3 and 4 to update the API and the app registration. The previous domain stays attached to the site until you remove it with `az staticwebapp hostname delete`.
 
