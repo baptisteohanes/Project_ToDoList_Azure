@@ -44,20 +44,26 @@ Cosmos DB is serverless, billed per request and per GB stored, because its free 
 
 GitHub Actions does the deployment, to two independent environments:
 
-| Merging a pull request into | GitHub environment | Resource group |
+| Merging a pull request into | GitHub environment | Resource group (example) |
 |---|---|---|
 | `dev` | `Dev` | `rg-sbx-todolist-dev` |
 | `main` | `Prod` | `rg-sbx-todolist-prod` |
 
 Each merge runs the tests, then deploys the infrastructure, the API and the site, and checks that they answer. A direct push to these branches is not deployed. Running the *Azure IaC* workflow by hand on one of them only runs the tests and validates the infrastructure, without deploying anything.
 
-To set up an environment, follow these steps in order. The examples are for `Dev`; for `Prod`, replace `Dev` with `Prod`, `rg-sbx-todolist-dev` with `rg-sbx-todolist-prod`, and the `dev` branch with `main`. Run the commands in Bash, from a clone of the repository.
+To set up an environment, follow these steps in order. The examples are for `Dev`. For `Prod`, replace `Dev` with `Prod` and the `dev` branch with `main`, and set `rg` to a separate resource group, such as `rg-sbx-todolist-prod`. Run the commands in Bash, from a clone of the repository.
 
 1. [Prepare Azure](#1-prepare-azure)
 2. [Configure the GitHub environment](#2-configure-the-github-environment)
 3. [Deploy](#3-deploy)
 4. [Turn on sign-in](#4-turn-on-sign-in)
 5. [Use a custom domain](#5-use-a-custom-domain-optional) (optional)
+
+The name of each resource group is free to choose, but each environment needs its own group and its own pipeline identity. The commands read the name from a shell variable: set it first, and again whenever you open a new terminal or switch to the other environment.
+
+```bash
+rg="rg-sbx-todolist-dev"
+```
 
 ### Prerequisites
 
@@ -85,18 +91,18 @@ for provider in Microsoft.DocumentDB Microsoft.Insights Microsoft.ManagedIdentit
 done
 ```
 
-Create the resource group. Its name is checked by the pipeline, and its region is used for every resource except the static site, which is in `westeurope`.
+Create the resource group, with the name chosen above. Its region is used for every resource except the static site, which is in `westeurope`.
 
 ```bash
-az group create -n rg-sbx-todolist-dev -l westeurope
+az group create --name="$rg" -l westeurope
 ```
 
-Create the identity used by the pipeline. It needs, on the resource group, **Contributor** and **Role Based Access Control Administrator** (to give the API access to its storage).
+Create a separate pipeline identity for each environment. Grant it **Contributor** and **Role Based Access Control Administrator** on its own resource group to deploy resources and grant the API access to storage. Before deploying, check the effective access of both identities and remove any access to the other environment's resource group, including access inherited from a subscription or management group or granted through group membership.
 
 ```bash
-az identity create -g rg-sbx-todolist-dev -n id-todo-pipeline
-principal=$(az identity show -g rg-sbx-todolist-dev -n id-todo-pipeline --query principalId -o tsv)
-scope=$(az group show -n rg-sbx-todolist-dev --query id -o tsv)
+az identity create --resource-group="$rg" -n id-todo-pipeline
+principal=$(az identity show --resource-group="$rg" -n id-todo-pipeline --query principalId -o tsv)
+scope=$(az group show --name="$rg" --query id -o tsv)
 for role in "Contributor" "Role Based Access Control Administrator"; do
   az role assignment create --role "$role" --scope "$scope" \
     --assignee-object-id "$principal" --assignee-principal-type ServicePrincipal
@@ -108,7 +114,7 @@ Let the GitHub environment sign in as this identity, without any password:
 ```bash
 subject=$(gh api "repos/{owner}/{repo}" \
   --jq '"repo:\(.owner.login)@\(.owner.id)/\(.name)@\(.id):environment:Dev"')
-az identity federated-credential create -g rg-sbx-todolist-dev --identity-name id-todo-pipeline -n github \
+az identity federated-credential create --resource-group="$rg" --identity-name id-todo-pipeline -n github \
   --issuer https://token.actions.githubusercontent.com --audiences api://AzureADTokenExchange --subject "$subject"
 ```
 
@@ -121,10 +127,10 @@ Create the environment, then set its variables:
 ```bash
 gh api -X PUT "repos/{owner}/{repo}/environments/Dev"
 gh variable set AZURE_CLIENT_ID --env Dev \
-  --body "$(az identity show -g rg-sbx-todolist-dev -n id-todo-pipeline --query clientId -o tsv)"
+  --body "$(az identity show --resource-group="$rg" -n id-todo-pipeline --query clientId -o tsv)"
 gh variable set AZURE_TENANT_ID --env Dev --body "$(az account show --query tenantId -o tsv)"
 gh variable set AZURE_SUBSCRIPTION_ID --env Dev --body "$(az account show --query id -o tsv)"
-gh variable set AZURE_RESOURCE_GROUP --env Dev --body rg-sbx-todolist-dev
+gh variable set AZURE_RESOURCE_GROUP --env Dev --body "$rg"
 gh variable set APP_ENVIRONMENT --env Dev --body Dev
 ```
 
@@ -133,13 +139,15 @@ gh variable set APP_ENVIRONMENT --env Dev --body Dev
 | `AZURE_CLIENT_ID` | Yes | Client id of the pipeline identity |
 | `AZURE_TENANT_ID` | Yes | Tenant of the subscription |
 | `AZURE_SUBSCRIPTION_ID` | Yes | Subscription of the resource group |
-| `AZURE_RESOURCE_GROUP` | Yes | `rg-sbx-todolist-dev` or `rg-sbx-todolist-prod`; any other name is refused |
+| `AZURE_RESOURCE_GROUP` | Yes | Name of the resource group, such as `rg-sbx-todolist-dev`. The pipeline deploys to the group named here, so check that it is not the one of the other environment. Set it only in the environments: the pipeline stops if it is also set for the repository or organization |
 | `APP_ENVIRONMENT` | For sign-in | Environment suffix, such as `Dev` or `Prod`; produces "To Do (Dev)" or "To Do (Prod)" in the app title and on the sign-in page |
 | `ENTRA_CLIENT_ID` | For sign-in | Client id of the app registration, created in [step 4](#4-turn-on-sign-in) |
 | `COSMOS_FREE_TIER` | No | `true` to use the free tier of Cosmos DB, `false` by default. Set it *before* the first deployment, see [Costs](#costs) |
 | `CUSTOM_DOMAIN` | No | Domain of the site, see [step 5](#5-use-a-custom-domain-optional) |
 
 These are variables, not secrets: the pipeline needs no secret. A change applies from the next deployment.
+
+Changing `AZURE_RESOURCE_GROUP` on an environment that is already deployed creates a new, empty app in the other group, at a new address. The existing app and its data stay in the previous group. Follow all the steps again for the new group.
 
 It is recommended to restrict each environment to its branch, in *Settings > Environments > Deployment branches and tags*, so that a workflow on another branch cannot use its identity.
 
@@ -165,7 +173,7 @@ gh run rerun <id of the last deployment run>
 Until this is done, the site is online but nobody can sign in. The environment must be deployed first, because the address of its site is part of the app registration.
 
 ```bash
-az deployment group create -g rg-sbx-todolist-dev -f infra/identity.bicep \
+az deployment group create --resource-group="$rg" -f infra/identity.bicep \
   --parameters appEnvironment="$(gh variable get APP_ENVIRONMENT --env Dev)" \
     customDomain="$(gh variable get CUSTOM_DOMAIN --env Dev)" \
   --query properties.outputs.clientId.value -o tsv
@@ -184,7 +192,7 @@ The site can also be reached at a subdomain that you own, such as `todo.example.
 1. Deploy the environment first, then get the default address of its site:
 
    ```bash
-   az staticwebapp list -g rg-sbx-todolist-dev --query "[].defaultHostname" -o tsv
+   az staticwebapp list --resource-group="$rg" --query "[].defaultHostname" -o tsv
    ```
 
 2. At your DNS provider, create a CNAME record from the subdomain to that address, without any proxy. Check that it is visible with `nslookup -type=CNAME todo.example.com`: the deployment fails until it is.
@@ -219,7 +227,9 @@ The site reads `config.json`, generated by the pipeline with the address of the 
 | Message | Solution |
 |---|---|
 | `No matching federated identity record found` | The subject of the federated credential differs from the `subject claim` printed by the `azure/login` step: correct it as in [step 1](#1-prepare-azure) |
-| `Expected resource group ...` | Correct `AZURE_RESOURCE_GROUP` |
+| `AZURE_RESOURCE_GROUP is not set` | Set this variable in the GitHub environment, as in [step 2](#2-configure-the-github-environment) |
+| `AZURE_RESOURCE_GROUP must only be set in the GitHub environments` | Delete this variable from the repository, or stop sharing the organization variable with it, then set it in each environment, as in [step 2](#2-configure-the-github-environment) |
+| `ResourceGroupNotFound`, or `AuthorizationFailed` on `resourceGroups/read` | Check that `AZURE_RESOURCE_GROUP` is the exact name of an existing resource group, and that the pipeline identity has its roles on it, as in [step 1](#1-prepare-azure) |
 | `Could not verify a merged PR` or `Expected a non-forced update` | Deploy by merging a pull request, not by pushing to or creating the branch |
 | `MissingSubscriptionRegistration` | Register the resource provider that it names, as in [step 1](#1-prepare-azure) |
 | `AuthorizationFailed` on `roleAssignments/write` | Give the pipeline identity the Role Based Access Control Administrator role |
