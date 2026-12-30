@@ -106,6 +106,20 @@ jobs:
             --query properties.outputs --output json > outputs.json
           jq -r 'to_entries[] | .key + "=" + .value.value' outputs.json >> "$GITHUB_OUTPUT"
 
+      - name: Check network access
+        if: success() && github.event_name == 'push'
+        shell: bash
+        run: |
+          az resource list --resource-group "$RG" --query "[?type=='Microsoft.Storage/storageAccounts' || type=='Microsoft.DocumentDB/databaseAccounts'].id" -o tsv > ids.txt
+          while read -r id; do
+            access=$(az resource show --ids "$id" --query properties.publicNetworkAccess -o tsv < /dev/null)
+            echo "$id: $access"
+            if [[ "$access" != Enabled ]]; then
+              echo "::error::Public network access is $access on $id, so the API cannot reach it. An Azure Policy probably enforces this."
+              exit 1
+            fi
+          done < ids.txt
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: success() && github.event_name == 'push'
         with:
