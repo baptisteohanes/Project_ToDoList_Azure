@@ -97,7 +97,7 @@ Create the resource group, with the name chosen above. Its region is used for ev
 az group create -n "$rg" -l westeurope
 ```
 
-Create the identity used by the pipeline. It needs, on the resource group, **Contributor** and **Role Based Access Control Administrator** (to give the API access to its storage). Do not give it any role on the resource group of the other environment: this is what prevents a wrong `AZURE_RESOURCE_GROUP` from deploying there.
+Create a separate pipeline identity for each environment. Grant it **Contributor** and **Role Based Access Control Administrator** on its own resource group to deploy resources and grant the API access to storage. Before deploying, check the effective access of both identities and remove any access to the other environment's resource group, including access inherited from a subscription or management group or granted through group membership.
 
 ```bash
 az identity create -g "$rg" -n id-todo-pipeline
