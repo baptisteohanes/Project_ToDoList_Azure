@@ -41,6 +41,17 @@ jobs:
             exit 1
           fi
 
+      # This job has no environment, so the variable only has a value here if it is set for the repository or organization.
+      - name: Check the scope of the resource group variable
+        shell: bash
+        env:
+          SHARED_RG: ${{ vars.AZURE_RESOURCE_GROUP }}
+        run: |
+          if [[ -n "$SHARED_RG" ]]; then
+            echo "::error::AZURE_RESOURCE_GROUP must only be set in the GitHub environments, not for the repository or organization. See the README."
+            exit 1
+          fi
+
   build:
     needs: verify-source
     permissions:
