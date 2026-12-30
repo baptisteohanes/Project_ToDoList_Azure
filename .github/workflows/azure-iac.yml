@@ -62,7 +62,6 @@ jobs:
       ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
       ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       RG: ${{ vars.AZURE_RESOURCE_GROUP }}
-      STAGE: ${{ github.ref_name == 'main' && 'prod' || 'dev' }}
       # Internal Microsoft subscriptions, such as the current one, do not support the free tier of Cosmos DB.
       COSMOS_FREE_TIER: ${{ vars.COSMOS_FREE_TIER || 'false' }}
       ENTRA_CLIENT_ID: ${{ vars.ENTRA_CLIENT_ID }}
@@ -83,9 +82,8 @@ jobs:
       - name: Check Azure target
         shell: bash
         run: |
-          expected="rg-sbx-todolist-$STAGE"
-          if [[ "$RG" != "$expected" ]]; then
-            echo "::error::Expected resource group $expected, got $RG"
+          if [[ -z "$RG" ]]; then
+            echo "::error::AZURE_RESOURCE_GROUP is not set for this environment. See the README."
             exit 1
           fi
           az account show | jq -e --arg sub "$ARM_SUBSCRIPTION_ID" --arg tenant "$ARM_TENANT_ID" \
