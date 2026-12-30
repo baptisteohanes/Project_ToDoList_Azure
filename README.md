@@ -134,7 +134,7 @@ gh variable set APP_ENVIRONMENT --env Dev --body Dev
 | `AZURE_TENANT_ID` | Yes | Tenant of the subscription |
 | `AZURE_SUBSCRIPTION_ID` | Yes | Subscription of the resource group |
 | `AZURE_RESOURCE_GROUP` | Yes | `rg-sbx-todolist-dev` or `rg-sbx-todolist-prod`; any other name is refused |
-| `APP_ENVIRONMENT` | For sign-in | Name shown in the title of the app and on the sign-in page, such as "To Do (Dev)" |
+| `APP_ENVIRONMENT` | For sign-in | Environment suffix, such as `Dev` or `Prod`; produces "To Do (Dev)" or "To Do (Prod)" in the app title and on the sign-in page |
 | `ENTRA_CLIENT_ID` | For sign-in | Client id of the app registration, created in [step 4](#4-turn-on-sign-in) |
 | `COSMOS_FREE_TIER` | No | `true` to use the free tier of Cosmos DB, `false` by default. Set it *before* the first deployment, see [Costs](#costs) |
 | `CUSTOM_DOMAIN` | No | Domain of the site, see [step 5](#5-use-a-custom-domain-optional) |
