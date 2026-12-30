@@ -203,7 +203,7 @@ The site can also be reached at a subdomain that you own, such as `todo.example.
    ```
 
 2. At your DNS provider, create a CNAME record from the subdomain to that address, without any proxy. Check that it is visible with `nslookup -type=CNAME todo.example.com`: the deployment fails until it is.
-3. Let the pipeline identity follow the progress of the operation that adds the domain. Azure reports it at the level of the subscription, where the roles of [step 1](#1-prepare-azure) do not apply. Create a role for this, once for both environments:
+3. Let the pipeline identity follow the progress of the operation that adds the domain. Azure reports it at the level of the subscription, where the roles of [step 1](#1-prepare-azure) do not apply. Create the following role if it does not already exist in the tenant; both environments can reuse it when they share a subscription. If the role already exists, skip creation. When using another subscription in the same tenant, first add that subscription to the existing role's `AssignableScopes` with `az role definition update`, preserving its other scopes: role names must be unique within the tenant.
 
    ```bash
    subscription="/subscriptions/$(az account show --query id -o tsv)"
