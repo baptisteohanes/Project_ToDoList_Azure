@@ -130,9 +130,21 @@ jobs:
         if: success() && github.event_name == 'push'
         env:
           API_NAME: ${{ steps.infra.outputs.apiName }}
-        run: >-
-          az functionapp deployment source config-zip --resource-group "$RG" --name "$API_NAME"
-          --src package/api.zip --output none
+        shell: bash
+        run: |
+          # The app restarts after its settings are deployed, and refuses uploads until its identity is available again.
+          for attempt in {1..5}; do
+            if az functionapp deployment source config-zip --resource-group "$RG" --name "$API_NAME" \
+              --src package/api.zip --output none; then
+              exit 0
+            fi
+            if (( attempt < 5 )); then
+              echo "Attempt $attempt failed, trying again in 30 seconds."
+              sleep 30
+            fi
+          done
+          echo "::error::The API could not be deployed after $attempt attempts."
+          exit 1
 
       - name: Prepare the site
         id: site

@@ -23,6 +23,10 @@ jobs:
         with:
           node-version: 24
 
+      # Restoring the tests alone leaves out the Functions extensions, which the build then warns about.
+      - name: Restore the API
+        run: dotnet restore api
+
       - name: Test the API
         run: dotnet test api.tests
 
