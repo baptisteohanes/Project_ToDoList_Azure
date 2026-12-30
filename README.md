@@ -94,15 +94,15 @@ done
 Create the resource group, with the name chosen above. Its region is used for every resource except the static site, which is in `westeurope`.
 
 ```bash
-az group create -n "$rg" -l westeurope
+az group create --name="$rg" -l westeurope
 ```
 
 Create a separate pipeline identity for each environment. Grant it **Contributor** and **Role Based Access Control Administrator** on its own resource group to deploy resources and grant the API access to storage. Before deploying, check the effective access of both identities and remove any access to the other environment's resource group, including access inherited from a subscription or management group or granted through group membership.
 
 ```bash
-az identity create -g "$rg" -n id-todo-pipeline
-principal=$(az identity show -g "$rg" -n id-todo-pipeline --query principalId -o tsv)
-scope=$(az group show -n "$rg" --query id -o tsv)
+az identity create --resource-group="$rg" -n id-todo-pipeline
+principal=$(az identity show --resource-group="$rg" -n id-todo-pipeline --query principalId -o tsv)
+scope=$(az group show --name="$rg" --query id -o tsv)
 for role in "Contributor" "Role Based Access Control Administrator"; do
   az role assignment create --role "$role" --scope "$scope" \
     --assignee-object-id "$principal" --assignee-principal-type ServicePrincipal
@@ -114,7 +114,7 @@ Let the GitHub environment sign in as this identity, without any password:
 ```bash
 subject=$(gh api "repos/{owner}/{repo}" \
   --jq '"repo:\(.owner.login)@\(.owner.id)/\(.name)@\(.id):environment:Dev"')
-az identity federated-credential create -g "$rg" --identity-name id-todo-pipeline -n github \
+az identity federated-credential create --resource-group="$rg" --identity-name id-todo-pipeline -n github \
   --issuer https://token.actions.githubusercontent.com --audiences api://AzureADTokenExchange --subject "$subject"
 ```
 
@@ -127,7 +127,7 @@ Create the environment, then set its variables:
 ```bash
 gh api -X PUT "repos/{owner}/{repo}/environments/Dev"
 gh variable set AZURE_CLIENT_ID --env Dev \
-  --body "$(az identity show -g "$rg" -n id-todo-pipeline --query clientId -o tsv)"
+  --body "$(az identity show --resource-group="$rg" -n id-todo-pipeline --query clientId -o tsv)"
 gh variable set AZURE_TENANT_ID --env Dev --body "$(az account show --query tenantId -o tsv)"
 gh variable set AZURE_SUBSCRIPTION_ID --env Dev --body "$(az account show --query id -o tsv)"
 gh variable set AZURE_RESOURCE_GROUP --env Dev --body "$rg"
@@ -173,7 +173,7 @@ gh run rerun <id of the last deployment run>
 Until this is done, the site is online but nobody can sign in. The environment must be deployed first, because the address of its site is part of the app registration.
 
 ```bash
-az deployment group create -g "$rg" -f infra/identity.bicep \
+az deployment group create --resource-group="$rg" -f infra/identity.bicep \
   --parameters appEnvironment="$(gh variable get APP_ENVIRONMENT --env Dev)" \
     customDomain="$(gh variable get CUSTOM_DOMAIN --env Dev)" \
   --query properties.outputs.clientId.value -o tsv
@@ -192,7 +192,7 @@ The site can also be reached at a subdomain that you own, such as `todo.example.
 1. Deploy the environment first, then get the default address of its site:
 
    ```bash
-   az staticwebapp list -g "$rg" --query "[].defaultHostname" -o tsv
+   az staticwebapp list --resource-group="$rg" --query "[].defaultHostname" -o tsv
    ```
 
 2. At your DNS provider, create a CNAME record from the subdomain to that address, without any proxy. Check that it is visible with `nslookup -type=CNAME todo.example.com`: the deployment fails until it is.
