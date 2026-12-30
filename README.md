@@ -48,6 +48,15 @@ The identity used by the pipeline (`AZURE_CLIENT_ID`) needs, on the resource gro
 
 The API reaches Storage and Cosmos DB over their public endpoints, protected by its managed identity. A policy that disables public network access needs an exemption on the resource group.
 
+### Naming the environment (once per environment)
+
+The title of the app shows the environment it is deployed to, such as "To Do (Dev)". The name comes from the `APP_ENVIRONMENT` variable of each GitHub environment, and applies from the next deployment:
+
+```bash
+gh variable set APP_ENVIRONMENT --env Dev --body Dev
+gh variable set APP_ENVIRONMENT --env Prod --body Prod
+```
+
 ### Turning on sign-in (once per environment)
 
 Until this is done, the site is online but nobody can sign in. It needs an account allowed to create app registrations, and the [Azure](https://learn.microsoft.com/cli/azure/install-azure-cli) and [GitHub](https://cli.github.com) CLIs. Deploy the environment first: the address of its site is part of the registration.
