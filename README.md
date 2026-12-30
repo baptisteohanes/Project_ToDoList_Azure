@@ -35,8 +35,8 @@ Choices worth knowing:
 
 ### Costs
 
-Static Web Apps is free. Functions, Cosmos DB and Application Insights stay free within their monthly allowances; blob storage costs a few cents per GB.
-A subscription can hold only **one** free-tier Cosmos DB account. Prod gets it, and Dev is serverless (billed per request). To change that, set the `COSMOS_FREE_TIER` variable of an environment to `true` or `false` *before* its first deployment: it cannot be changed on an existing account.
+Static Web Apps is free. Functions and Application Insights stay free within their monthly allowances; blob storage costs a few cents per GB.
+Cosmos DB is serverless, billed per request and per GB stored, because its free tier does not exist on internal Microsoft subscriptions. On another subscription, one account can use it: set the `COSMOS_FREE_TIER` variable of an environment to `true` *before* its first deployment, as it cannot be changed on an existing account.
 
 ## Deployment
 
