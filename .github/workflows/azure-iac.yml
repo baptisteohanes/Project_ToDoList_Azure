@@ -41,8 +41,14 @@ jobs:
             exit 1
           fi
 
-  azure:
+  build:
     needs: verify-source
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build.yml
+
+  azure:
+    needs: [verify-source, build]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -57,6 +63,9 @@ jobs:
       ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       RG: ${{ vars.AZURE_RESOURCE_GROUP }}
       STAGE: ${{ github.ref_name == 'main' && 'prod' || 'dev' }}
+      # Both environments share a subscription, which can hold a single free-tier Cosmos DB account: Prod gets it.
+      COSMOS_FREE_TIER: ${{ vars.COSMOS_FREE_TIER || github.ref_name == 'main' }}
+      ENTRA_CLIENT_ID: ${{ vars.ENTRA_CLIENT_ID }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -82,10 +91,108 @@ jobs:
           az group show --subscription "$ARM_SUBSCRIPTION_ID" --name "$RG" --query id -o tsv
 
       - name: Validate Bicep
-        run: az deployment group validate --resource-group "$RG" --template-file infra/main.bicep --output none
+        run: >-
+          az deployment group validate --resource-group "$RG" --template-file infra/main.bicep
+          --parameters cosmosFreeTier="$COSMOS_FREE_TIER" entraClientId="$ENTRA_CLIENT_ID" --output none
 
       - name: Deploy Bicep
+        id: infra
         if: success() && github.event_name == 'push'
-        run: >-
-          az deployment group create --resource-group "$RG" --template-file infra/main.bicep
-          --name "iac-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --mode Incremental --output none
+        shell: bash
+        run: |
+          az deployment group create --resource-group "$RG" --template-file infra/main.bicep \
+            --parameters cosmosFreeTier="$COSMOS_FREE_TIER" entraClientId="$ENTRA_CLIENT_ID" \
+            --name "iac-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --mode Incremental \
+            --query properties.outputs --output json > outputs.json
+          jq -r 'to_entries[] | .key + "=" + .value.value' outputs.json >> "$GITHUB_OUTPUT"
+
+      - name: Check network access
+        if: success() && github.event_name == 'push'
+        shell: bash
+        run: |
+          az resource list --resource-group "$RG" --query "[?type=='Microsoft.Storage/storageAccounts' || type=='Microsoft.DocumentDB/databaseAccounts'].id" -o tsv > ids.txt
+          while read -r id; do
+            access=$(az resource show --ids "$id" --query properties.publicNetworkAccess -o tsv < /dev/null)
+            echo "$id: $access"
+            if [[ "$access" != Enabled ]]; then
+              echo "::error::Public network access is $access on $id, so the API cannot reach it. An Azure Policy probably enforces this."
+              exit 1
+            fi
+          done < ids.txt
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: success() && github.event_name == 'push'
+        with:
+          name: api
+          path: package
+
+      - name: Deploy the API
+        if: success() && github.event_name == 'push'
+        env:
+          API_NAME: ${{ steps.infra.outputs.apiName }}
+        shell: bash
+        run: |
+          # The app restarts after its settings are deployed, and refuses uploads until its identity is available again.
+          for attempt in {1..5}; do
+            if az functionapp deployment source config-zip --resource-group "$RG" --name "$API_NAME" \
+              --src package/api.zip --output none; then
+              exit 0
+            fi
+            if (( attempt < 5 )); then
+              echo "Attempt $attempt failed, trying again in 30 seconds."
+              sleep 30
+            fi
+          done
+          echo "::error::The API could not be deployed after $attempt attempts."
+          exit 1
+
+      - name: Prepare the site
+        id: site
+        if: success() && github.event_name == 'push'
+        shell: bash
+        env:
+          API_URL: ${{ steps.infra.outputs.apiUrl }}
+          SITE_NAME: ${{ steps.infra.outputs.siteName }}
+        run: |
+          jq -n --arg api "$API_URL" --arg client "$ENTRA_CLIENT_ID" \
+            '{auth: "entra", clientId: $client, apiBaseUrl: $api}' > frontend/config.json
+          token=$(az staticwebapp secrets list --resource-group "$RG" --name "$SITE_NAME" --query properties.apiKey -o tsv)
+          echo "::add-mask::$token"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy the site
+        if: success() && github.event_name == 'push'
+        uses: Azure/static-web-apps-deploy@1a947af9992250f3bc2e68ad0754c0b0c11566c9 # v1
+        with:
+          azure_static_web_apps_api_token: ${{ steps.site.outputs.token }}
+          action: upload
+          app_location: frontend
+          skip_app_build: true
+
+      - name: Check the deployment
+        if: success() && github.event_name == 'push'
+        shell: bash
+        env:
+          API_URL: ${{ steps.infra.outputs.apiUrl }}
+          SITE_URL: ${{ steps.infra.outputs.siteUrl }}
+        run: |
+          curl --fail --silent --show-error --retry 10 --retry-delay 6 --retry-all-errors "$SITE_URL/config.json" > config.json
+          jq -e --arg api "$API_URL" '.apiBaseUrl == $api' config.json
+
+          # Without a token the API must answer 401, or 503 while sign-in is not configured.
+          expected=401
+          if [[ -z "$ENTRA_CLIENT_ID" ]]; then
+            expected=503
+            echo "::warning::ENTRA_CLIENT_ID is not set for this environment: nobody can sign in yet. See the README."
+          fi
+          for attempt in {1..20}; do
+            code=$(curl --silent --output reply.json --write-out '%{http_code}' --max-time 30 "$API_URL/workspace" || true)
+            if [[ "$code" == "$expected" ]] && jq -e .code reply.json; then
+              echo "Deployed to $SITE_URL" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Attempt $attempt: $code"
+            sleep 6
+          done
+          echo "::error::The API answered $code instead of $expected."
+          exit 1

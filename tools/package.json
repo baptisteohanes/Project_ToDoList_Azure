@@ -1,0 +1,16 @@
+{
+  "name": "todo-tools",
+  "private": true,
+  "type": "module",
+  "description": "Development helpers. Nothing here is deployed: the site itself has no build step.",
+  "scripts": {
+    "start": "node dev-server.mjs",
+    "test": "node --test ../frontend.tests/*.test.mjs",
+    "vendor": "node vendor.mjs"
+  },
+  "devDependencies": {
+    "@azure/msal-browser": "5.32.0",
+    "@fluentui/svg-icons": "1.1.348",
+    "@fluentui/tokens": "1.0.0-alpha.25"
+  }
+}
