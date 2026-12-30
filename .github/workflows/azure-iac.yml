@@ -66,6 +66,7 @@ jobs:
       # Internal Microsoft subscriptions, such as the current one, do not support the free tier of Cosmos DB.
       COSMOS_FREE_TIER: ${{ vars.COSMOS_FREE_TIER || 'false' }}
       ENTRA_CLIENT_ID: ${{ vars.ENTRA_CLIENT_ID }}
+      APP_ENVIRONMENT: ${{ vars.APP_ENVIRONMENT }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -154,8 +155,11 @@ jobs:
           API_URL: ${{ steps.infra.outputs.apiUrl }}
           SITE_NAME: ${{ steps.infra.outputs.siteName }}
         run: |
-          jq -n --arg api "$API_URL" --arg client "$ENTRA_CLIENT_ID" \
-            '{auth: "entra", clientId: $client, apiBaseUrl: $api}' > frontend/config.json
+          if [[ -z "$APP_ENVIRONMENT" ]]; then
+            echo "::warning::APP_ENVIRONMENT is not set for this environment: the title of the app does not show it. See the README."
+          fi
+          jq -n --arg api "$API_URL" --arg client "$ENTRA_CLIENT_ID" --arg environment "$APP_ENVIRONMENT" \
+            '{auth: "entra", clientId: $client, apiBaseUrl: $api, environment: $environment}' > frontend/config.json
           token=$(az staticwebapp secrets list --resource-group "$RG" --name "$SITE_NAME" --query properties.apiKey -o tsv)
           echo "::add-mask::$token"
           echo "token=$token" >> "$GITHUB_OUTPUT"
