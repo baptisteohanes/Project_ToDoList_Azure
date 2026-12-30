@@ -13,6 +13,11 @@ import { openJoinDialog } from './dialogs.js';
 const root = document.getElementById('app');
 const sharedRefreshInterval = 60_000;
 
+let environment;
+
+/** Name of the app, with the environment it is deployed to, such as "To Do (Dev)". */
+const appName = () => environment ? `${t('appName')} (${environment})` : t('appName');
+
 // Redrawing in the middle of a click, a drag or an accented character would interrupt it: wait for the end.
 const gestures = new Set();
 let redrawAfterGesture = false;
@@ -67,12 +72,12 @@ function render() {
     next.focus({ preventScroll: true });
     if (typed) next.setSelectionRange(Math.min(typed.start, next.value.length), Math.min(typed.end, next.value.length));
   }
-  document.title = `${root.querySelector('h1 span:last-child').textContent} — ${t('appName')}`;
+  document.title = `${root.querySelector('h1 span:last-child').textContent} — ${appName()}`;
 }
 
 function showMessage(...content) {
   root.replaceChildren(h('main', { class: 'welcome' }, h('div', { class: 'welcome-card' },
-    h('img', { src: '/favicon.svg', alt: '', width: 56, height: 56 }), h('h1', {}, t('appName')), content)));
+    h('img', { src: '/favicon.svg', alt: '', width: 56, height: 56 }), h('h1', {}, appName()), content)));
 }
 
 function showSignIn() {
@@ -113,6 +118,8 @@ async function start() {
   showMessage(h('p', { class: 'secondary' }, t('loading')));
   try {
     const config = await (await fetch('/config.json', { cache: 'no-store' })).json();
+    environment = config.environment;
+    document.title = appName();
     initApi(config.apiBaseUrl);
     const status = await initAuth(config);
     if (status === 'notConfigured') {
