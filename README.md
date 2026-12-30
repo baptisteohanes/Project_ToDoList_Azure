@@ -28,7 +28,7 @@ flowchart LR
 
 Choices worth knowing:
 
-- **The Function App is separate from the static site.** The functions built into Static Web Apps do not support .NET 11, and linking an external app requires the paid plan. The site therefore calls the API directly, with CORS limited to its own address.
+- **The Function App is separate from the static site.** The functions built into Static Web Apps do not support .NET 11, and linking an external app requires the paid plan. The site therefore calls the API directly, with CORS limited to its own addresses.
 - **Files are in Blob Storage**, in the storage account that Azure Functions requires anyway: Cosmos DB documents are limited to 2 MB.
 - **Users are identified by tenant and object id**, never by email address, which can change or be reused. This is why lists are shared with a link.
 - **No keys**: the API uses a managed identity, and key access is disabled on Cosmos DB and Storage.
@@ -65,12 +65,37 @@ Until this is done, the site is online but nobody can sign in. It needs an accou
 az login
 az deployment group create -g rg-sbx-todolist-dev -f infra/identity.bicep \
   --parameters appEnvironment="$(gh variable get APP_ENVIRONMENT --env Dev)" \
+    customDomain="$(gh variable get CUSTOM_DOMAIN --env Dev)" \
   --query properties.outputs.clientId.value -o tsv
 gh variable set ENTRA_CLIENT_ID --env Dev --body <client id printed above>
 gh run rerun <id of the last deployment run>
 ```
 
 The app registration is named after the environment too, such as "To Do (Dev)", so set `APP_ENVIRONMENT` first. To rename an existing registration, run the `az deployment` command again: it updates the registration in place, and the client id stays the same.
+
+`gh` reports that `CUSTOM_DOMAIN` was not found when the environment has no custom domain: this is expected, and the command continues without it.
+
+### Using a custom domain (optional, once per environment)
+
+The site can also be reached at a subdomain that you own, such as `todo.example.com`, whichever DNS provider hosts it. Azure issues and renews its certificate at no cost. Root domains such as `example.com` are not supported, because they cannot have the CNAME record that proves the ownership.
+
+1. Deploy the environment first, then get the default address of its site:
+
+   ```bash
+   az staticwebapp list -g rg-sbx-todolist-dev --query "[].defaultHostname" -o tsv
+   ```
+
+2. At your DNS provider, create a CNAME record from the subdomain to that address, without any proxy. Check that it is visible with `nslookup -type=CNAME todo.example.com`: the deployment fails until it is.
+3. Store the domain, without `https://`, in the `CUSTOM_DOMAIN` variable of the GitHub environment, then deploy again:
+
+   ```bash
+   gh variable set CUSTOM_DOMAIN --env Dev --body todo.example.com
+   gh run rerun <id of the last deployment run>
+   ```
+
+4. Run the `az deployment` command of [the previous section](#turning-on-sign-in-once-per-environment) again, so that people can sign in from the new address.
+
+The default address keeps working. After changing or deleting the variable, repeat steps 3 and 4 to update the API and the app registration. The previous domain stays attached to the site until you remove it with `az staticwebapp hostname delete`.
 
 ## Local development
 

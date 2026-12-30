@@ -10,6 +10,9 @@ param staticSiteLocation string = 'westeurope'
 @description('Client id of the app registration created by identity.bicep. Until it is set, the API refuses every request.')
 param entraClientId string = ''
 
+@description('Custom domain of the site, such as "todo.example.com". Its CNAME record must already point to the default address of the site. Empty for none.')
+param customDomain string = ''
+
 @description('Uses the free tier of Cosmos DB: one account per subscription, and not on internal Microsoft subscriptions. Otherwise the account is serverless. Cannot be changed later.')
 param cosmosFreeTier bool = false
 
@@ -19,6 +22,7 @@ param dotnetVersion string = '11.0'
 var suffix = uniqueString(resourceGroup().id)
 var deploymentContainer = 'deployments'
 var databaseName = 'todo'
+var customDomains = empty(customDomain) ? [] : [toLower(customDomain)]
 
 // Cosmos DB includes 1000 RU/s in its free tier, here shared by both containers.
 var freeThroughput = 1000
@@ -153,6 +157,12 @@ resource site 'Microsoft.Web/staticSites@2024-04-01' = {
   location: staticSiteLocation
   sku: { name: 'Free', tier: 'Free' }
   properties: { stagingEnvironmentPolicy: 'Disabled' }
+
+  // Validated with the CNAME record, so the domain can be hosted by any DNS provider.
+  resource domains 'customDomains' = [for domain in customDomains: {
+    name: domain
+    properties: { validationMethod: 'cname-delegation' }
+  }]
 }
 
 // Flex Consumption: the consumption plan that runs current .NET versions on Linux, with a monthly free grant.
@@ -192,7 +202,7 @@ resource api 'Microsoft.Web/sites@2024-04-01' = {
     }
     siteConfig: {
       minTlsVersion: '1.2'
-      cors: { allowedOrigins: ['https://${site.properties.defaultHostname}'] }
+      cors: { allowedOrigins: map(concat([site.properties.defaultHostname], customDomains), host => 'https://${host}') }
       appSettings: [
         { name: 'AzureWebJobsStorage__accountName', value: storage.name }
         { name: 'AzureWebJobsStorage__credential', value: 'managedidentity' }

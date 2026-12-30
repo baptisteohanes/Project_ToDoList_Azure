@@ -2,7 +2,7 @@ extension microsoftGraphV1
 
 param uniqueName string
 param displayName string
-param siteUrl string
+param siteUrls string[]
 param identifierUris string[] = []
 
 resource app 'Microsoft.Graph/applications@v1.0' = {
@@ -11,7 +11,7 @@ resource app 'Microsoft.Graph/applications@v1.0' = {
   // Personal accounts, and work or school accounts of any organization.
   signInAudience: 'AzureADandPersonalMicrosoftAccount'
   identifierUris: identifierUris
-  spa: { redirectUris: ['${siteUrl}/auth.html', '${siteUrl}/'] }
+  spa: { redirectUris: flatten(map(siteUrls, url => ['${url}/auth.html', '${url}/'])) }
   api: {
     requestedAccessTokenVersion: 2
     oauth2PermissionScopes: [
