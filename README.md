@@ -8,6 +8,8 @@ A simple web app to replace the deprecating Microsoft ToDo app, hosted in Azure.
 - **Categories**: yours, reusable on any task of any list.
 - English and French, light and dark themes, desktop and mobile.
 
+Each person can have up to 200 lists, 50 groups and 100 categories; each list up to 50 members; each task up to 10 files.
+
 ## Architecture
 
 ```mermaid
@@ -40,29 +42,129 @@ Cosmos DB is serverless, billed per request and per GB stored, because its free 
 
 ## Deployment
 
-Merging a pull request into `dev` or `main` tests, then deploys the infrastructure, API and site to the `Dev` or `Prod` environment.
+GitHub Actions does the deployment, to two independent environments:
 
-### Required permissions
+| Merging a pull request into | GitHub environment | Resource group |
+|---|---|---|
+| `dev` | `Dev` | `rg-sbx-todolist-dev` |
+| `main` | `Prod` | `rg-sbx-todolist-prod` |
 
-The identity used by the pipeline (`AZURE_CLIENT_ID`) needs, on the resource group, **Contributor** and **Role Based Access Control Administrator** (to give the API access to its storage).
+Each merge runs the tests, then deploys the infrastructure, the API and the site, and checks that they answer. A direct push to these branches is not deployed. Running the *Azure IaC* workflow by hand on one of them only runs the tests and validates the infrastructure, without deploying anything.
 
-The API reaches Storage and Cosmos DB over their public endpoints, protected by its managed identity. A policy that disables public network access needs an exemption on the resource group.
+To set up an environment, follow these steps in order. The examples are for `Dev`; for `Prod`, replace `Dev` with `Prod` and `rg-sbx-todolist-dev` with `rg-sbx-todolist-prod`. Run the commands in Bash, from a clone of the repository.
 
-### Naming the environment (once per environment)
+1. [Prepare Azure](#1-prepare-azure)
+2. [Configure the GitHub environment](#2-configure-the-github-environment)
+3. [Deploy](#3-deploy)
+4. [Turn on sign-in](#4-turn-on-sign-in)
+5. [Use a custom domain](#5-use-a-custom-domain-optional) (optional)
 
-The title of the app shows the environment it is deployed to, such as "To Do (Dev)". The name comes from the `APP_ENVIRONMENT` variable of each GitHub environment, and applies from the next deployment:
+### Prerequisites
+
+- The [Azure](https://learn.microsoft.com/cli/azure/install-azure-cli) and [GitHub](https://cli.github.com) CLIs, signed in with `az login` and `gh auth login`.
+- An Azure subscription where you can create a resource group, register resource providers and assign roles, such as with the **Owner** role.
+- For step 4, an account allowed to create app registrations in Microsoft Entra ID and to deploy to the resource group.
+- The **admin** role on the GitHub repository, with its `dev` and `main` branches already created.
+- A region that offers .NET 11 on the Flex Consumption plan. The output of this command must include version `11.0`:
+
+  ```bash
+  az functionapp list-flexconsumption-runtimes --location westeurope --runtime dotnet-isolated
+  ```
+
+- No policy that disables public network access on Storage and Cosmos DB, or an exemption from it on the resource group. The API reaches them over their public endpoints, protected by its managed identity.
+
+### 1. Prepare Azure
+
+Choose the subscription, then register the resource providers (once per subscription). The pipeline cannot do it, because it only has access to the resource group.
 
 ```bash
-gh variable set APP_ENVIRONMENT --env Dev --body Dev
-gh variable set APP_ENVIRONMENT --env Prod --body Prod
+az account set --subscription <subscription id>
+for provider in Microsoft.DocumentDB Microsoft.Insights Microsoft.ManagedIdentity \
+  Microsoft.OperationalInsights Microsoft.Storage Microsoft.Web; do
+  az provider register --namespace "$provider" --wait
+done
 ```
 
-### Turning on sign-in (once per environment)
-
-Until this is done, the site is online but nobody can sign in. It needs an account allowed to create app registrations, and the [Azure](https://learn.microsoft.com/cli/azure/install-azure-cli) and [GitHub](https://cli.github.com) CLIs. Deploy the environment first: the address of its site is part of the registration.
+Create the resource group. Its name is checked by the pipeline, and its region is used for every resource except the static site, which is in `westeurope`.
 
 ```bash
-az login
+az group create -n rg-sbx-todolist-dev -l westeurope
+```
+
+Create the identity used by the pipeline. It needs, on the resource group, **Contributor** and **Role Based Access Control Administrator** (to give the API access to its storage).
+
+```bash
+az identity create -g rg-sbx-todolist-dev -n id-todo-pipeline
+principal=$(az identity show -g rg-sbx-todolist-dev -n id-todo-pipeline --query principalId -o tsv)
+scope=$(az group show -n rg-sbx-todolist-dev --query id -o tsv)
+for role in "Contributor" "Role Based Access Control Administrator"; do
+  az role assignment create --role "$role" --scope "$scope" \
+    --assignee-object-id "$principal" --assignee-principal-type ServicePrincipal
+done
+```
+
+Let the GitHub environment sign in as this identity, without any password:
+
+```bash
+subject=$(gh api "repos/{owner}/{repo}" \
+  --jq '"repo:\(.owner.login)@\(.owner.id)/\(.name)@\(.id):environment:Dev"')
+az identity federated-credential create -g rg-sbx-todolist-dev --identity-name id-todo-pipeline -n github \
+  --issuer https://token.actions.githubusercontent.com --audiences api://AzureADTokenExchange --subject "$subject"
+```
+
+The subject must match exactly what GitHub sends, including the case of the environment name. Repositories created before July 15, 2026 may still use the format without ids, `repo:<owner>/<repository>:environment:Dev`. The `azure/login` step of the workflow prints the actual value as `subject claim`.
+
+### 2. Configure the GitHub environment
+
+Create the environment, then set its variables:
+
+```bash
+gh api -X PUT "repos/{owner}/{repo}/environments/Dev"
+gh variable set AZURE_CLIENT_ID --env Dev \
+  --body "$(az identity show -g rg-sbx-todolist-dev -n id-todo-pipeline --query clientId -o tsv)"
+gh variable set AZURE_TENANT_ID --env Dev --body "$(az account show --query tenantId -o tsv)"
+gh variable set AZURE_SUBSCRIPTION_ID --env Dev --body "$(az account show --query id -o tsv)"
+gh variable set AZURE_RESOURCE_GROUP --env Dev --body rg-sbx-todolist-dev
+gh variable set APP_ENVIRONMENT --env Dev --body Dev
+```
+
+| Variable | Required | Value |
+|---|---|---|
+| `AZURE_CLIENT_ID` | Yes | Client id of the pipeline identity |
+| `AZURE_TENANT_ID` | Yes | Tenant of the subscription |
+| `AZURE_SUBSCRIPTION_ID` | Yes | Subscription of the resource group |
+| `AZURE_RESOURCE_GROUP` | Yes | `rg-sbx-todolist-dev` or `rg-sbx-todolist-prod`; any other name is refused |
+| `APP_ENVIRONMENT` | For sign-in | Name shown in the title of the app and on the sign-in page, such as "To Do (Dev)" |
+| `ENTRA_CLIENT_ID` | For sign-in | Client id of the app registration, created in [step 4](#4-turn-on-sign-in) |
+| `COSMOS_FREE_TIER` | No | `true` to use the free tier of Cosmos DB, `false` by default. Set it *before* the first deployment, see [Costs](#costs) |
+| `CUSTOM_DOMAIN` | No | Domain of the site, see [step 5](#5-use-a-custom-domain-optional) |
+
+These are variables, not secrets: the pipeline needs no secret. A change applies from the next deployment.
+
+It is recommended to restrict each environment to its branch, in *Settings > Environments > Deployment branches and tags*, so that a workflow on another branch cannot use its identity.
+
+### 3. Deploy
+
+Optionally, check the configuration without deploying anything:
+
+```bash
+gh workflow run azure-iac.yml --ref dev
+```
+
+Then merge a pull request into `dev`. The summary of the workflow run shows the address of the site.
+
+To deploy again without a new pull request, such as after changing a variable, rerun the last deployment. This lists the runs with their ids:
+
+```bash
+gh run list --workflow azure-iac.yml --branch dev --event push
+gh run rerun <id of the last deployment run>
+```
+
+### 4. Turn on sign-in
+
+Until this is done, the site is online but nobody can sign in. The environment must be deployed first, because the address of its site is part of the app registration.
+
+```bash
 az deployment group create -g rg-sbx-todolist-dev -f infra/identity.bicep \
   --parameters appEnvironment="$(gh variable get APP_ENVIRONMENT --env Dev)" \
     customDomain="$(gh variable get CUSTOM_DOMAIN --env Dev)" \
@@ -71,11 +173,11 @@ gh variable set ENTRA_CLIENT_ID --env Dev --body <client id printed above>
 gh run rerun <id of the last deployment run>
 ```
 
-The app registration is named after the environment too, such as "To Do (Dev)", so set `APP_ENVIRONMENT` first. To rename an existing registration, run the `az deployment` command again: it updates the registration in place, and the client id stays the same.
+The app registration is named after `APP_ENVIRONMENT` too. To rename an existing registration, run the `az deployment` command again: it updates the registration in place, and the client id stays the same.
 
 `gh` reports that `CUSTOM_DOMAIN` was not found when the environment has no custom domain: this is expected, and the command continues without it.
 
-### Using a custom domain (optional, once per environment)
+### 5. Use a custom domain (optional)
 
 The site can also be reached at a subdomain that you own, such as `todo.example.com`, whichever DNS provider hosts it. Azure issues and renews its certificate at no cost. Root domains such as `example.com` are not supported, because they cannot have the CNAME record that proves the ownership.
 
@@ -93,9 +195,37 @@ The site can also be reached at a subdomain that you own, such as `todo.example.
    gh run rerun <id of the last deployment run>
    ```
 
-4. Run the `az deployment` command of [the previous section](#turning-on-sign-in-once-per-environment) again, so that people can sign in from the new address.
+4. Run the `az deployment` command of [step 4](#4-turn-on-sign-in) again, so that people can sign in from the new address.
 
 The default address keeps working. After changing or deleting the variable, repeat steps 3 and 4 to update the API and the app registration. The previous domain stays attached to the site until you remove it with `az staticwebapp hostname delete`.
+
+### Settings of the deployed app
+
+The deployment sets these, so there is nothing to configure by hand: a value changed in the Azure portal is overwritten by the next deployment.
+
+| Setting of the Function App | Content |
+|---|---|
+| `AZURE_CLIENT_ID` | Client id of the managed identity of the API, not of the pipeline identity that has the same variable name in GitHub |
+| `COSMOS_ENDPOINT`, `COSMOS_DATABASE` | Cosmos DB account and database |
+| `STORAGE_BLOB_ENDPOINT` | Storage account of the files |
+| `ENTRA_CLIENT_ID` | App registration whose tokens are accepted. When empty, the API answers 503 to every request |
+| `AzureWebJobsStorage__*` | Storage of the Functions host, accessed with the managed identity |
+| `APPLICATIONINSIGHTS_CONNECTION_STRING` | Destination of the logs |
+
+The site reads `config.json`, generated by the pipeline with the address of the API, `ENTRA_CLIENT_ID` and `APP_ENVIRONMENT`.
+
+### Troubleshooting
+
+| Message | Solution |
+|---|---|
+| `No matching federated identity record found` | The subject of the federated credential differs from the `subject claim` printed by the `azure/login` step: correct it as in [step 1](#1-prepare-azure) |
+| `Expected resource group ...` | Correct `AZURE_RESOURCE_GROUP` |
+| `Could not verify a merged PR` or `Expected a non-forced update` | Deploy by merging a pull request, not by pushing to or creating the branch |
+| `MissingSubscriptionRegistration` | Register the resource provider that it names, as in [step 1](#1-prepare-azure) |
+| `AuthorizationFailed` on `roleAssignments/write` | Give the pipeline identity the Role Based Access Control Administrator role |
+| `Public network access is Disabled` | Ask for a policy exemption on the resource group, then deploy again |
+| `ENTRA_CLIENT_ID is not set` | Follow [step 4](#4-turn-on-sign-in) |
+| The sign-in page reports a redirect URI mismatch | Run the `az deployment` command of [step 4](#4-turn-on-sign-in) again, so that the registration has the current addresses |
 
 ## Local development
 
@@ -108,6 +238,10 @@ npm start --prefix tools    # http://localhost:4280
 ```
 
 Locally, any name signs you in; use two browsers to try sharing. That shortcut only exists in Debug builds.
+
+No configuration is needed: `docker-compose.yml` contains the settings of the API, including `LOCAL_COSMOS_CONNECTION`, which turns on the local mode. The local server accepts two optional environment variables, `PORT` (4280 by default) and `API_PORT` (7071 by default, the port published by Docker).
+
+To run the tests:
 
 ```bash
 dotnet test api.tests
