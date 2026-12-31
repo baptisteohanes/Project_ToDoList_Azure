@@ -67,6 +67,7 @@ The API is also an [MCP](https://modelcontextprotocol.io) server. Copilot signs 
       "type": "http",
       "url": "https://<name of the function app>.azurewebsites.net/mcp",
       "oauthClientId": "<MCP client id>",
+      "oauthPublicClient": true,
       "tools": ["*"]
     }
   }

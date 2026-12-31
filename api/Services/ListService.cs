@@ -40,12 +40,22 @@ public sealed class ListService(IDocumentStore store, TaskService tasks, Workspa
     {
         var name = Validate.Text(request.Name, "name", 100);
         var icon = Validate.OptionalText(request.Icon, "icon", 16);
+        return await UpdateFieldsAsync(user, listId, name, icon, request.DefaultTaskType, true);
+    }
+
+    public Task<ListDto> UpdatePartialAsync(CurrentUser user, string listId, string? name, string? icon, TaskKind? defaultTaskType) =>
+        UpdateFieldsAsync(user, listId, name is null ? null : Validate.Text(name, "name", 100),
+            icon is null ? null : Validate.OptionalText(icon, "icon", 16), defaultTaskType, icon is not null);
+
+    private async Task<ListDto> UpdateFieldsAsync(
+        CurrentUser user, string listId, string? name, string? icon, TaskKind? defaultTaskType, bool updateIcon)
+    {
         RejectDefault(await store.RequireOwnedListAsync(user, listId));
         var updated = await MutateAsync(listId, list =>
         {
-            list.Name = name;
-            list.Icon = icon;
-            list.DefaultTaskType = request.DefaultTaskType;
+            if (name is not null) list.Name = name;
+            if (updateIcon) list.Icon = icon;
+            if (defaultTaskType is not null) list.DefaultTaskType = defaultTaskType.Value;
         });
         return ListDto.From(updated, user, await GroupOfAsync(user, listId));
     }

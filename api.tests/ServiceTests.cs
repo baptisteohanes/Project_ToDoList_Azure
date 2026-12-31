@@ -262,6 +262,50 @@ public sealed class ServiceTests
     }
 
     [Fact]
+    public async Task Partial_list_and_category_updates_keep_concurrent_changes()
+    {
+        var list = await lists.CreateAsync(Alice, new("Food", "🍎", null, TaskKind.Action));
+        var category = await workspaces.CreateCategoryAsync(Alice, new("Old", "red"));
+        store.BeforeNextConditionalWrite = async () =>
+        {
+            await store.MutateAsync<ListDocument>(Collection.Lists, list.Id, list.Id, l =>
+            {
+                l.Icon = "🍇";
+                l.DefaultTaskType = TaskKind.Shopping;
+            });
+        };
+        var updatedList = await lists.UpdatePartialAsync(Alice, list.Id, "New", null, null);
+        Assert.Equal(("New", "🍇", TaskKind.Shopping), (updatedList.Name, updatedList.Icon, updatedList.DefaultTaskType));
+
+        store.BeforeNextConditionalWrite = async () =>
+            await store.MutateAsync<CategoryDocument>(Collection.Users, Alice.Id, category.Id, c => c.Name = "Concurrent");
+        var updatedCategory = await workspaces.UpdateCategoryPartialAsync(Alice, category.Id, null, "blue");
+        Assert.Equal(("Concurrent", "blue"), (updatedCategory.Name, updatedCategory.Color));
+    }
+
+    [Fact]
+    public async Task Task_pages_use_only_authorized_partitions_and_keep_list_order()
+    {
+        var shared = await SharedListAsync();
+        var other = await NewListAsync("Other");
+        await NewTaskAsync(shared.Id, ""","title":"Shared milk" """);
+        await NewTaskAsync(other.Id, ""","title":"Other milk" """);
+        store.TaskQueryPartitions.Clear();
+
+        var page = await workspaces.ListTasksAsync(Alice, shared.Id, " milk ", false, 0, 1);
+        Assert.Equal(1, page.Total);
+        Assert.Equal("Shared milk", Assert.Single(page.Tasks).Title);
+        Assert.All(store.TaskQueryPartitions, id => Assert.Equal(shared.Id, id));
+
+        store.TaskQueryPartitions.Clear();
+        var bobPage = await workspaces.ListTasksAsync(Bob, null, "milk", true, 0, 20);
+        Assert.Equal(1, bobPage.Total);
+        Assert.Equal(shared.Id, Assert.Single(bobPage.Tasks).ListId);
+        Assert.DoesNotContain(other.Id, store.TaskQueryPartitions);
+        await AssertFails(404, () => workspaces.ListTasksAsync(Bob, other.Id, null, false, 0, 10));
+    }
+
+    [Fact]
     public async Task Profile_cannot_be_deleted_as_a_category()
     {
         await workspaces.GetAsync(Alice);

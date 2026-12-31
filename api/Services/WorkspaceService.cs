@@ -9,6 +9,49 @@ public sealed class WorkspaceService(IDocumentStore store, TimeProvider clock)
     private const int MaxGroups = 50;
     private const int MaxCategories = 100;
 
+    public async Task<(int Total, IReadOnlyList<TaskDto> Tasks)> ListTasksAsync(
+        CurrentUser user, string? listId, string? search, bool includeCompleted, int skip, int limit)
+    {
+        var profile = await GetProfileAsync(user);
+        var ids = new[] { profile.DefaultListId }.Concat(profile.Lists.Select(p => p.ListId)).Distinct().ToList();
+        if (listId is not null)
+        {
+            if (!ids.Contains(listId)) throw ApiException.NotFound("List");
+            ids = [listId];
+        }
+
+        var lists = await store.QueryAsync<ListDocument>(Collection.Lists, "list", ids);
+        var authorized = lists.Where(l => l.HasMember(user.Id)).Select(l => l.Id).ToHashSet();
+        if (listId is not null && !authorized.Contains(listId)) throw ApiException.NotFound("List");
+        search = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
+        skip = Math.Max(skip, 0);
+        limit = Math.Clamp(limit, 1, 200);
+        var total = 0;
+        var tasks = new List<TaskDto>();
+        foreach (var id in ids.Where(authorized.Contains))
+        {
+            foreach (var completed in includeCompleted ? new[] { false, true } : new[] { false })
+            {
+                var count = await store.CountTasksAsync(id, completed, search);
+                total += count;
+                if (skip >= count)
+                {
+                    skip -= count;
+                    continue;
+                }
+
+                if (tasks.Count < limit)
+                {
+                    var page = await store.QueryTasksAsync(id, completed, search, skip, limit - tasks.Count);
+                    tasks.AddRange(page.Select(TaskDto.From));
+                }
+                skip = 0;
+            }
+        }
+
+        return (total, tasks);
+    }
+
     public async Task<WorkspaceDto> GetAsync(CurrentUser user)
     {
         var profile = await GetProfileAsync(user);
@@ -161,13 +204,22 @@ public sealed class WorkspaceService(IDocumentStore store, TimeProvider clock)
     {
         var name = Validate.Text(request.Name, "name", 50);
         var color = Validate.Color(request.Color);
+        return await UpdateCategoryFieldsAsync(user, categoryId, name, color);
+    }
+
+    public Task<CategoryDto> UpdateCategoryPartialAsync(CurrentUser user, string categoryId, string? name, string? color) =>
+        UpdateCategoryFieldsAsync(user, categoryId, name is null ? null : Validate.Text(name, "name", 50),
+            color is null ? null : Validate.Color(color));
+
+    private async Task<CategoryDto> UpdateCategoryFieldsAsync(CurrentUser user, string categoryId, string? name, string? color)
+    {
         var existing = await GetCategoriesAsync(user);
         RequireOwnCategory(existing, categoryId);
-        EnsureUniqueName(existing.Where(c => c.Id != categoryId), name);
+        if (name is not null) EnsureUniqueName(existing.Where(c => c.Id != categoryId), name);
         var updated = await store.MutateAsync<CategoryDocument>(Collection.Users, user.Id, categoryId, category =>
         {
-            category.Name = name;
-            category.Color = color;
+            if (name is not null) category.Name = name;
+            if (color is not null) category.Color = color;
         });
         return CategoryDto.From(updated ?? throw ApiException.NotFound("Category"), user);
     }

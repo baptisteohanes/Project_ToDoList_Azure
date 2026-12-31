@@ -112,7 +112,14 @@ resource cosmos 'Microsoft.DocumentDB/databaseAccounts@2024-11-15' = {
           partitionKey: { kind: 'Hash', paths: ['/pk'] }
           indexingPolicy: {
             indexingMode: 'consistent'
-            includedPaths: [{ path: '/pk/?' }, { path: '/type/?' }]
+            includedPaths: [
+              { path: '/pk/?' }
+              { path: '/type/?' }
+              { path: '/order/?' }
+              { path: '/completed/?' }
+              { path: '/title/?' }
+              { path: '/note/?' }
+            ]
             excludedPaths: [{ path: '/*' }]
           }
         }

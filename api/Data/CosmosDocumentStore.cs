@@ -74,6 +74,57 @@ public sealed class CosmosDocumentStore(Database database) : IDocumentStore
     public Task<List<CategoryDocument>> FindCategoriesAsync(IReadOnlyCollection<string> ids) =>
         QueryInAsync<CategoryDocument>(users, "category", "id", ids);
 
+    public async Task<int> CountTasksAsync(string listId, bool? completed, string? search)
+    {
+        var query = TaskQuery("SELECT VALUE COUNT(1)", completed, search);
+        using var iterator = lists.GetItemQueryIterator<int>(query, requestOptions: new() { PartitionKey = new(listId) });
+        var count = 0;
+        while (iterator.HasMoreResults)
+        {
+            count += (await iterator.ReadNextAsync()).Sum();
+        }
+
+        return count;
+    }
+
+    public async Task<List<TaskDocument>> QueryTasksAsync(string listId, bool completed, string? search, int skip, int limit)
+    {
+        var query = TaskQuery("SELECT *", completed, search, " ORDER BY c.order DESC OFFSET @skip LIMIT @limit")
+            .WithParameter("@skip", skip).WithParameter("@limit", limit);
+        using var iterator = lists.GetItemQueryIterator<TaskDocument>(query, requestOptions: new() { PartitionKey = new(listId) });
+        var result = new List<TaskDocument>();
+        while (iterator.HasMoreResults)
+        {
+            result.AddRange(await iterator.ReadNextAsync());
+        }
+
+        return result;
+    }
+
+    public async Task<double?> MaxTaskOrderAsync(string listId)
+    {
+        var query = new QueryDefinition("SELECT VALUE MAX(c.order) FROM c WHERE c.type = 'task'");
+        using var iterator = lists.GetItemQueryIterator<double?>(query, requestOptions: new() { PartitionKey = new(listId) });
+        while (iterator.HasMoreResults)
+        {
+            var result = await iterator.ReadNextAsync();
+            if (result.Count > 0) return result.First();
+        }
+
+        return null;
+    }
+
+    private static QueryDefinition TaskQuery(string select, bool? completed, string? search, string suffix = "")
+    {
+        var sql = $"{select} FROM c WHERE c.type = 'task'";
+        if (completed is not null) sql += " AND c.completed = @completed";
+        if (search is not null) sql += " AND (CONTAINS(c.title, @search, true) OR CONTAINS(c.note, @search, true))";
+        var query = new QueryDefinition(sql + suffix);
+        if (completed is not null) query.WithParameter("@completed", completed.Value);
+        if (search is not null) query.WithParameter("@search", search);
+        return query;
+    }
+
     private static async Task<List<T>> QueryInAsync<T>(
         Container container, string type, string field, IReadOnlyCollection<string> values)
     {

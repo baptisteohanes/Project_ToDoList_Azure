@@ -13,6 +13,8 @@ internal sealed class InMemoryStore : IDocumentStore
     /// <summary>Runs once, just before the next replace or conditional delete, to simulate a concurrent writer.</summary>
     public Func<Task>? BeforeNextConditionalWrite { get; set; }
 
+    public List<string> TaskQueryPartitions { get; } = [];
+
     public Task<T?> ReadAsync<T>(Collection collection, string pk, string id) where T : Document =>
         Task.FromResult(documents.TryGetValue((collection, pk, id), out var found) ? Parse<T>(found) : null);
 
@@ -60,6 +62,25 @@ internal sealed class InMemoryStore : IDocumentStore
         Task.FromResult(documents
             .Where(d => d.Key.Item1 == Collection.Users && ids.Contains(d.Key.Id) && HasType(d.Value.Json, "category"))
             .Select(d => Parse<CategoryDocument>(d.Value)).ToList());
+
+    public Task<int> CountTasksAsync(string listId, bool? completed, string? search)
+    {
+        TaskQueryPartitions.Add(listId);
+        return Task.FromResult(FilteredTasks(listId, completed, search).Count());
+    }
+
+    public Task<List<TaskDocument>> QueryTasksAsync(string listId, bool completed, string? search, int skip, int limit) =>
+        Task.FromResult(FilteredTasks(listId, completed, search).OrderByDescending(t => t.Order).Skip(skip).Take(limit).ToList());
+
+    public Task<double?> MaxTaskOrderAsync(string listId) =>
+        Task.FromResult(FilteredTasks(listId, null, null).Select(t => (double?)t.Order).Max());
+
+    private IEnumerable<TaskDocument> FilteredTasks(string listId, bool? completed, string? search) =>
+        documents.Where(d => d.Key.Item1 == Collection.Lists && d.Key.Pk == listId && HasType(d.Value.Json, "task"))
+            .Select(d => Parse<TaskDocument>(d.Value))
+            .Where(t => completed is null || t.Completed == completed)
+            .Where(t => search is null || t.Title.Contains(search, StringComparison.OrdinalIgnoreCase)
+                || t.Note?.Contains(search, StringComparison.OrdinalIgnoreCase) == true);
 
     private async Task InterfereAsync()
     {

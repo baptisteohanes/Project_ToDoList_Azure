@@ -52,20 +52,8 @@ public sealed class TodoTools(
         [Description("Number of matches to skip, to get the next pages.")] int skip = 0,
         [Description("Size of the page, up to 200.")] int limit = 100)
     {
-        var workspace = await workspaces.GetAsync(User);
-        if (listId is not null && workspace.Lists.All(l => l.Id != listId))
-        {
-            throw ApiException.NotFound("List");
-        }
-
-        var position = workspace.Lists.Select((list, index) => (list.Id, index)).ToDictionary(l => l.Id, l => l.index);
-        var matches = workspace.Tasks
-            .Where(t => listId is null || t.ListId == listId)
-            .Where(t => includeCompleted || !t.Completed)
-            .Where(t => string.IsNullOrWhiteSpace(search) || Contains(t.Title, search) || Contains(t.Note, search))
-            .OrderBy(t => position[t.ListId]).ThenBy(t => t.Completed).ThenByDescending(t => t.Order)
-            .ToList();
-        return new { Total = matches.Count, Tasks = matches.Skip(Math.Max(skip, 0)).Take(Math.Clamp(limit, 1, 200)) };
+        var page = await workspaces.ListTasksAsync(User, listId, search, includeCompleted, skip, limit);
+        return new { page.Total, page.Tasks };
     }
 
     [McpServerTool(Destructive = false, OpenWorld = false)]
@@ -83,20 +71,28 @@ public sealed class TodoTools(
         // New tasks go on top, so the last one is created first.
         var results = new CreatedTask[tasks.Count];
         double? order = null;
+        var seeded = false;
         for (var i = tasks.Count - 1; i >= 0; i--)
         {
             try
             {
                 var body = ToBody(tasks[i]);
                 body["listId"] = listId;
+                if (!seeded)
+                {
+                    order = await taskService.MaxOrderAsync(User, listId);
+                    seeded = true;
+                }
                 if (order is not null)
                 {
-                    body["order"] = order;
+                    var next = Math.BitIncrement(order.Value);
+                    if (!double.IsFinite(next)) throw ApiException.BadRequest("No higher task order is available.");
+                    body["order"] = next;
                 }
 
                 var task = await taskService.CreateAsync(User, JsonSerializer.SerializeToElement(body));
                 results[i] = new(task.Id, null);
-                order = task.Order + 1;
+                order = task.Order;
             }
             catch (Exception e)
             {
@@ -131,11 +127,6 @@ public sealed class TodoTools(
         return taskService.UpdateAsync(User, listId, taskId, JsonSerializer.SerializeToElement(body));
     }
 
-    [McpServerTool(Destructive = false, OpenWorld = false)]
-    [Description("Moves a task to another list.")]
-    public Task<TaskDto> MoveTask(string listId, string taskId, string targetListId) =>
-        taskService.MoveAsync(User, listId, taskId, new(targetListId));
-
     [McpServerTool(Destructive = true, OpenWorld = false)]
     [Description("Deletes a task and its files for good. To mark it as done, use update_task instead.")]
     public Task<string> DeleteTask(string listId, string taskId) =>
@@ -163,17 +154,12 @@ public sealed class TodoTools(
 
     [McpServerTool(Destructive = true, Idempotent = true, OpenWorld = false)]
     [Description("Changes a list owned by the user, except the default one. Omitted fields keep their value.")]
-    public async Task<ListDto> UpdateList(
+    public Task<ListDto> UpdateList(
         string listId,
         string? name = null,
         [Description("One emoji, or an empty text to remove it.")] string? icon = null,
         TaskKind? defaultTaskType = null)
-    {
-        var list = (await workspaces.GetAsync(User)).Lists.FirstOrDefault(l => l.Id == listId)
-            ?? throw ApiException.NotFound("List");
-        return await lists.UpdateAsync(
-            User, listId, new(name ?? list.Name, icon ?? list.Icon, defaultTaskType ?? list.DefaultTaskType));
-    }
+        => lists.UpdatePartialAsync(User, listId, name, icon, defaultTaskType);
 
     [McpServerTool(Destructive = true, OpenWorld = false)]
     [Description("Deletes a list owned by the user for good, with all its tasks and files, for everybody it is shared with.")]
@@ -206,13 +192,9 @@ public sealed class TodoTools(
 
     [McpServerTool(Destructive = true, Idempotent = true, OpenWorld = false)]
     [Description("Changes a category. Omitted fields keep their value.")]
-    public async Task<CategoryDto> UpdateCategory(
+    public Task<CategoryDto> UpdateCategory(
         string categoryId, string? name = null, [Description(Colors)] string? color = null)
-    {
-        var category = (await workspaces.GetAsync(User)).Categories.FirstOrDefault(c => c.Id == categoryId)
-            ?? throw ApiException.NotFound("Category");
-        return await workspaces.UpdateCategoryAsync(User, categoryId, new(name ?? category.Name, color ?? category.Color));
-    }
+        => workspaces.UpdateCategoryPartialAsync(User, categoryId, name, color);
 
     [McpServerTool(Destructive = true, OpenWorld = false)]
     [Description("Deletes a category, which disappears from the tasks that have it.")]
@@ -222,9 +204,6 @@ public sealed class TodoTools(
 
     private static JsonObject ToBody(TaskFields fields) =>
         JsonSerializer.SerializeToNode(fields, McpRegistration.JsonOptions)!.AsObject();
-
-    private static bool Contains(string? text, string search) =>
-        text?.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase) == true;
 
     private static async Task<string> Done(Task action)
     {

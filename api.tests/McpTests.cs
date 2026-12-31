@@ -91,7 +91,7 @@ public sealed class McpTests : IAsyncLifetime
         Assert.Equal(
         [
             "add_to_my_day", "arrange_sidebar", "create_category", "create_group", "create_list", "create_tasks",
-            "delete_category", "delete_group", "delete_list", "delete_task", "get_workspace", "list_tasks", "move_task",
+            "delete_category", "delete_group", "delete_list", "delete_task", "get_workspace", "list_tasks",
             "remove_from_my_day", "rename_group", "update_category", "update_list", "update_task",
         ], tools);
     }
@@ -133,6 +133,27 @@ public sealed class McpTests : IAsyncLifetime
         var tasks = (await CallAsync(alice, "list_tasks")).GetProperty("tasks");
         Assert.Equal(["One", "Three", "Four"], Titles(tasks));
         Assert.Equal("2027-01-31", tasks[0].GetProperty("dueDate").GetString());
+    }
+
+    [Fact]
+    public async Task Imported_tasks_go_above_existing_tasks_with_high_order()
+    {
+        await using var alice = await ConnectAsync("alice");
+        await CallAsync(alice, "create_tasks", new() { ["tasks"] = new[] { new { title = "Existing" } } });
+        var existing = (await CallAsync(alice, "list_tasks")).GetProperty("tasks")[0];
+        await app.Services.GetRequiredService<TaskService>().UpdateAsync(
+            new CurrentUser("alice", "Alice", "alice@example.com"),
+            existing.GetProperty("listId").GetString()!, existing.GetProperty("id").GetString()!,
+            JsonSerializer.SerializeToElement(new { order = 1e20 }));
+        await CallAsync(alice, "create_tasks", new()
+        {
+            ["tasks"] = new object[] { new { title = "First" }, new { title = "Bad", taskType = "deadline" }, new { title = "Last" } },
+        });
+
+        var tasks = (await CallAsync(alice, "list_tasks")).GetProperty("tasks");
+        Assert.Equal(["First", "Last", "Existing"], Titles(tasks));
+        Assert.True(tasks[0].GetProperty("order").GetDouble() > tasks[1].GetProperty("order").GetDouble());
+        Assert.True(tasks[1].GetProperty("order").GetDouble() > tasks[2].GetProperty("order").GetDouble());
     }
 
     [Fact]

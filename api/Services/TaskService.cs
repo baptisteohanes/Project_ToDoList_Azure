@@ -17,6 +17,13 @@ public sealed class TaskService(
 
     internal static string PathOf(string taskId, string attachmentId) => $"{taskId}/{attachmentId}";
 
+    public async Task<double?> MaxOrderAsync(CurrentUser user, string? listId)
+    {
+        listId ??= (await workspaces.GetProfileAsync(user)).DefaultListId;
+        await store.RequireListAsync(user, listId);
+        return await store.MaxTaskOrderAsync(listId);
+    }
+
     /// <summary>Creates a task from the same fields as <see cref="UpdateAsync"/>, in the default list if none is given.</summary>
     public async Task<TaskDto> CreateAsync(CurrentUser user, JsonElement body)
     {
