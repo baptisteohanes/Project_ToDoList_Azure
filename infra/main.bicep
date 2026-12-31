@@ -155,7 +155,8 @@ resource insights 'Microsoft.Insights/components@2020-02-02' = {
 resource site 'Microsoft.Web/staticSites@2024-04-01' = {
   name: 'stapp-todo-${suffix}'
   location: staticSiteLocation
-  sku: { name: 'Free', tier: 'Free' }
+  // Linking an API requires the Standard plan.
+  sku: { name: 'Standard', tier: 'Standard' }
   properties: { stagingEnvironmentPolicy: 'Disabled' }
 
   // Validated with the CNAME record, so the domain can be hosted by any DNS provider.
@@ -163,6 +164,16 @@ resource site 'Microsoft.Web/staticSites@2024-04-01' = {
     name: domain
     properties: { validationMethod: 'cname-delegation' }
   }]
+
+  // Serves the API under /api on the site. Azure then turns on authentication on the Function App, which refuses
+  // the requests that do not come through the site. It does not check users: the API still does.
+  resource backend 'linkedBackends' = {
+    name: 'api'
+    properties: {
+      backendResourceId: api.id
+      region: location
+    }
+  }
 }
 
 // Flex Consumption: the consumption plan that runs current .NET versions on Linux, with a monthly free grant.
@@ -202,7 +213,8 @@ resource api 'Microsoft.Web/sites@2024-04-01' = {
     }
     siteConfig: {
       minTlsVersion: '1.2'
-      cors: { allowedOrigins: map(concat([site.properties.defaultHostname], customDomains), host => 'https://${host}') }
+      // The site and the API share an origin. Explicit, so that a deployment removes origins allowed earlier.
+      cors: { allowedOrigins: [] }
       appSettings: [
         { name: 'AzureWebJobsStorage__accountName', value: storage.name }
         { name: 'AzureWebJobsStorage__credential', value: 'managedidentity' }
@@ -232,4 +244,5 @@ resource api 'Microsoft.Web/sites@2024-04-01' = {
 output siteName string = site.name
 output siteUrl string = 'https://${site.properties.defaultHostname}'
 output apiName string = api.name
-output apiUrl string = 'https://${api.properties.defaultHostName}/api'
+@description('Address of the Function App itself, which only accepts requests from the site.')
+output apiDirectUrl string = 'https://${api.properties.defaultHostName}/api'

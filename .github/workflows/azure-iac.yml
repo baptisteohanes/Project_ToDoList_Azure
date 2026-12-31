@@ -163,14 +163,13 @@ jobs:
         if: success() && github.event_name == 'push'
         shell: bash
         env:
-          API_URL: ${{ steps.infra.outputs.apiUrl }}
           SITE_NAME: ${{ steps.infra.outputs.siteName }}
         run: |
           if [[ -z "$APP_ENVIRONMENT" ]]; then
             echo "::warning::APP_ENVIRONMENT is not set for this environment: the title of the app does not show it. See the README."
           fi
-          jq -n --arg api "$API_URL" --arg client "$ENTRA_CLIENT_ID" --arg environment "$APP_ENVIRONMENT" \
-            '{auth: "entra", clientId: $client, apiBaseUrl: $api, environment: $environment}' > frontend/config.json
+          jq -n --arg client "$ENTRA_CLIENT_ID" --arg environment "$APP_ENVIRONMENT" \
+            '{auth: "entra", clientId: $client, apiBaseUrl: "/api", environment: $environment}' > frontend/config.json
           token=$(az staticwebapp secrets list --resource-group="$RG" --name "$SITE_NAME" --query properties.apiKey -o tsv)
           echo "::add-mask::$token"
           echo "token=$token" >> "$GITHUB_OUTPUT"
@@ -188,26 +187,36 @@ jobs:
         if: success() && github.event_name == 'push'
         shell: bash
         env:
-          API_URL: ${{ steps.infra.outputs.apiUrl }}
+          API_DIRECT_URL: ${{ steps.infra.outputs.apiDirectUrl }}
           SITE_URL: ${{ steps.infra.outputs.siteUrl }}
         run: |
-          curl --fail --silent --show-error --retry 10 --retry-delay 6 --retry-all-errors "$SITE_URL/config.json" > config.json
-          jq -e --arg api "$API_URL" '.apiBaseUrl == $api' config.json
-
           # Without a token the API must answer 401, or 503 while sign-in is not configured.
           expected=401
           if [[ -z "$ENTRA_CLIENT_ID" ]]; then
             expected=503
             echo "::warning::ENTRA_CLIENT_ID is not set for this environment: nobody can sign in yet. See the README."
           fi
+
+          # Only the replies of the API have a code: a 401 without one comes from Azure, before the API.
+          has_code() { jq -e '.code?' "$1" > /dev/null 2>&1; }
+
           for attempt in {1..20}; do
-            code=$(curl --silent --output reply.json --write-out '%{http_code}' --max-time 30 "$API_URL/workspace" || true)
-            if [[ "$code" == "$expected" ]] && jq -e .code reply.json; then
+            base=$(curl --fail --silent --max-time 30 "$SITE_URL/config.json" | jq -r .apiBaseUrl || true)
+            : > site.json
+            : > direct.json
+            site=$(curl --silent --output site.json --write-out '%{http_code}' --max-time 30 "$SITE_URL/api/workspace" || true)
+            direct=$(curl --silent --output direct.json --write-out '%{http_code}' --max-time 30 "$API_DIRECT_URL/workspace" || true)
+            if [[ "$base" == /api && "$site" == "$expected" && "$direct" =~ ^40[13]$ ]] &&
+              has_code site.json && ! has_code direct.json; then
               echo "Deployed to $SITE_URL${CUSTOM_DOMAIN:+ and https://$CUSTOM_DOMAIN}" >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
-            echo "Attempt $attempt: $code"
+            echo "Attempt $attempt: apiBaseUrl is '$base', the API answers $site through the site and $direct directly"
             sleep 6
           done
-          echo "::error::The API answered $code instead of $expected."
+          if has_code direct.json; then
+            echo "::error::The Function App accepts requests that do not come through the site. Check its link to the site."
+          else
+            echo "::error::Expected apiBaseUrl /api, and the API to answer $expected through the site and to refuse direct requests. See the attempts above."
+          fi
           exit 1
