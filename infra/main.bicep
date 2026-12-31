@@ -233,3 +233,5 @@ output siteName string = site.name
 output siteUrl string = 'https://${site.properties.defaultHostname}'
 output apiName string = api.name
 output apiUrl string = 'https://${api.properties.defaultHostName}/api'
+// Not a secret: it only allows sending telemetry, and the site gives it to every browser.
+output insightsConnectionString string = insights.properties.ConnectionString

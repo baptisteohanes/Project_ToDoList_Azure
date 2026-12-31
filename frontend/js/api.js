@@ -1,5 +1,6 @@
 import { authorizationHeader } from './auth.js';
 import { has, t } from './i18n.js';
+import { trackError } from './telemetry.js';
 
 let baseUrl = '/api';
 
@@ -23,6 +24,7 @@ async function send(method, path, { json, body, type } = {}) {
     response = await fetch(`${baseUrl}/${path}`, { method, headers, body: json === undefined ? body : JSON.stringify(json) });
   } catch (error) {
     console.error(error);
+    trackError(error);
     throw new ApiError('offline', error.message);
   }
 

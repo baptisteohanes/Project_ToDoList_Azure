@@ -9,6 +9,7 @@ import { renderSidebar } from './sidebar.js';
 import { renderDetails } from './details.js';
 import { renderView, resetDraft } from './view.js';
 import { openJoinDialog } from './dialogs.js';
+import { initTelemetry, trackError, trackView } from './telemetry.js';
 
 const root = document.getElementById('app');
 const sharedRefreshInterval = 60_000;
@@ -51,6 +52,7 @@ function render() {
   // The address decides the view; a list that is gone, or not loaded yet, falls back to My Day.
   const requested = decodeURIComponent(location.hash.match(/^#\/view\/(.+)$/)?.[1] ?? 'myday');
   state.view = smartViews.includes(requested) || findList(requested) ? requested : 'myday';
+  trackView(findList(state.view) ? 'list' : state.view, state.view);
 
   const focused = document.activeElement;
   const key = root.contains(focused) ? focused.dataset.key : undefined;
@@ -81,6 +83,7 @@ function showMessage(...content) {
 }
 
 function showSignIn() {
+  trackView('signIn');
   const input = isDevAuth() && h('input', { required: true, maxlength: 50, 'aria-label': t('name'), value: 'Alice' });
   showMessage(
     h('p', { class: 'secondary' }, t(isDevAuth() ? 'signInDev' : 'signInHint')),
@@ -120,6 +123,7 @@ async function start() {
     const config = await (await fetch('/config.json', { cache: 'no-store' })).json();
     environment = config.environment;
     document.title = appName();
+    initTelemetry(config);
     initApi(config.apiBaseUrl);
     const status = await initAuth(config);
     if (status === 'notConfigured') {
@@ -137,6 +141,7 @@ async function start() {
     await refresh();
   } catch (error) {
     console.error(error);
+    trackError(error);
     showMessage(h('p', {}, error.message), h('button', { type: 'button', class: 'primary', onclick: () => location.reload() }, t('retry')));
     return;
   }

@@ -1,4 +1,4 @@
-// Refreshes the third-party files committed under frontend/: MSAL, and the Fluent 2 design tokens and icons in use.
+// Refreshes the third-party files committed under frontend/: MSAL, Application Insights, and the Fluent 2 design tokens and icons in use.
 import { copyFileSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
@@ -9,6 +9,8 @@ const read = (path) => readFileSync(at(path), 'utf8');
 const msal = 'node_modules/@azure/msal-browser/lib';
 copyFileSync(at(`${msal}/msal-browser.min.js`), at('../frontend/vendor/msal-browser.min.js'));
 copyFileSync(at(`${msal}/redirect-bridge/msal-redirect-bridge.min.js`), at('../frontend/vendor/msal-redirect-bridge.min.js'));
+copyFileSync(at('node_modules/@microsoft/applicationinsights-web/dist/es5/applicationinsights-web.min.js'),
+  at('../frontend/vendor/applicationinsights-web.min.js'));
 
 const css = read('../frontend/css/app.css');
 const names = [...new Set([...css.matchAll(/var\(--(\w+)/g)].map((m) => m[1]))].filter((n) => n in webLightTheme).sort();

@@ -11,6 +11,7 @@
   "devDependencies": {
     "@azure/msal-browser": "5.32.0",
     "@fluentui/svg-icons": "1.1.348",
-    "@fluentui/tokens": "1.0.0-alpha.25"
+    "@fluentui/tokens": "1.0.0-alpha.25",
+    "@microsoft/applicationinsights-web": "3.4.8"
   }
 }

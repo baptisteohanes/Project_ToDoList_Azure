@@ -164,13 +164,15 @@ jobs:
         shell: bash
         env:
           API_URL: ${{ steps.infra.outputs.apiUrl }}
+          INSIGHTS: ${{ steps.infra.outputs.insightsConnectionString }}
           SITE_NAME: ${{ steps.infra.outputs.siteName }}
         run: |
           if [[ -z "$APP_ENVIRONMENT" ]]; then
             echo "::warning::APP_ENVIRONMENT is not set for this environment: the title of the app does not show it. See the README."
           fi
           jq -n --arg api "$API_URL" --arg client "$ENTRA_CLIENT_ID" --arg environment "$APP_ENVIRONMENT" \
-            '{auth: "entra", clientId: $client, apiBaseUrl: $api, environment: $environment}' > frontend/config.json
+            --arg insights "$INSIGHTS" \
+            '{auth: "entra", clientId: $client, apiBaseUrl: $api, environment: $environment, insightsConnectionString: $insights}' > frontend/config.json
           token=$(az staticwebapp secrets list --resource-group="$RG" --name "$SITE_NAME" --query properties.apiKey -o tsv)
           echo "::add-mask::$token"
           echo "token=$token" >> "$GITHUB_OUTPUT"
