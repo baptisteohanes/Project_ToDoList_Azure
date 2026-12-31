@@ -51,7 +51,7 @@ GitHub Actions does the deployment, to two independent environments:
 
 Each merge runs the tests, then deploys the infrastructure, the API and the site, and checks that they answer. A direct push to these branches is not deployed. Running the *Azure IaC* workflow by hand on one of them only runs the tests and validates the infrastructure, without deploying anything.
 
-To set up an environment, follow these steps in order. The examples are for `Dev`. For `Prod`, replace `Dev` with `Prod` and the `dev` branch with `main`, and set `rg` to a separate resource group, such as `rg-sbx-todolist-prod`. Run the commands in Bash, from a clone of the repository.
+To set up an environment, follow these steps in order. The examples are for `Dev`. For `Prod`, replace `Dev` with `Prod` and the `dev` branch with `main`, and set `rg` to a separate resource group, such as `rg-sbx-todolist-prod`. Run the commands from a clone of the repository, in Bash or PowerShell. Keep to the same one throughout, because the commands reuse variables; a block marked *Bash and PowerShell* works in both.
 
 1. [Prepare Azure](#1-prepare-azure)
 2. [Configure the GitHub environment](#2-configure-the-github-environment)
@@ -61,8 +61,16 @@ To set up an environment, follow these steps in order. The examples are for `Dev
 
 The name of each resource group is free to choose, but each environment needs its own group and its own pipeline identity. The commands read the name from a shell variable: set it first, and again whenever you open a new terminal or switch to the other environment.
 
+*Bash*
+
 ```bash
 rg="rg-sbx-todolist-dev"
+```
+
+*PowerShell*
+
+```powershell
+$rg = "rg-sbx-todolist-dev"
 ```
 
 ### Prerequisites
@@ -72,6 +80,8 @@ rg="rg-sbx-todolist-dev"
 - For step 4, an account allowed to create app registrations in Microsoft Entra ID and to deploy to the resource group.
 - The **admin** role on the GitHub repository, with its `dev` and `main` branches already created.
 - A region that offers .NET 11 on the Flex Consumption plan. The output of this command must include version `11.0`:
+
+  *Bash and PowerShell*
 
   ```bash
   az functionapp list-flexconsumption-runtimes --location westeurope --runtime dotnet-isolated
@@ -83,6 +93,8 @@ rg="rg-sbx-todolist-dev"
 
 Choose the subscription, then register the resource providers (once per subscription). The pipeline cannot do it, because it only has access to the resource group.
 
+*Bash*
+
 ```bash
 az account set --subscription <subscription id>
 for provider in Microsoft.DocumentDB Microsoft.Insights Microsoft.ManagedIdentity \
@@ -91,13 +103,27 @@ for provider in Microsoft.DocumentDB Microsoft.Insights Microsoft.ManagedIdentit
 done
 ```
 
+*PowerShell*
+
+```powershell
+az account set --subscription <subscription id>
+foreach ($provider in "Microsoft.DocumentDB", "Microsoft.Insights", "Microsoft.ManagedIdentity",
+  "Microsoft.OperationalInsights", "Microsoft.Storage", "Microsoft.Web") {
+  az provider register --namespace "$provider" --wait
+}
+```
+
 Create the resource group, with the name chosen above. Its region is used for every resource except the static site, which is in `westeurope`.
+
+*Bash and PowerShell*
 
 ```bash
 az group create --name="$rg" -l westeurope
 ```
 
 Create a separate pipeline identity for each environment. Grant it **Contributor** and **Role Based Access Control Administrator** on its own resource group to deploy resources and grant the API access to storage. Before deploying, check the effective access of both identities and remove any access to the other environment's resource group, including access inherited from a subscription or management group or granted through group membership.
+
+*Bash*
 
 ```bash
 az identity create --resource-group="$rg" -n id-todo-pipeline
@@ -109,12 +135,35 @@ for role in "Contributor" "Role Based Access Control Administrator"; do
 done
 ```
 
+*PowerShell*
+
+```powershell
+az identity create --resource-group="$rg" -n id-todo-pipeline
+$principal = az identity show --resource-group="$rg" -n id-todo-pipeline --query principalId -o tsv
+$scope = az group show --name="$rg" --query id -o tsv
+foreach ($role in "Contributor", "Role Based Access Control Administrator") {
+  az role assignment create --role "$role" --scope "$scope" `
+    --assignee-object-id "$principal" --assignee-principal-type ServicePrincipal
+}
+```
+
 Let the GitHub environment sign in as this identity, without any password:
+
+*Bash*
 
 ```bash
 subject=$(gh api "repos/{owner}/{repo}" \
   --jq '"repo:\(.owner.login)@\(.owner.id)/\(.name)@\(.id):environment:Dev"')
 az identity federated-credential create --resource-group="$rg" --identity-name id-todo-pipeline -n github \
+  --issuer https://token.actions.githubusercontent.com --audiences api://AzureADTokenExchange --subject "$subject"
+```
+
+*PowerShell*
+
+```powershell
+$repo = gh api "repos/{owner}/{repo}" | ConvertFrom-Json
+$subject = "repo:$($repo.owner.login)@$($repo.owner.id)/$($repo.name)@$($repo.id):environment:Dev"
+az identity federated-credential create --resource-group="$rg" --identity-name id-todo-pipeline -n github `
   --issuer https://token.actions.githubusercontent.com --audiences api://AzureADTokenExchange --subject "$subject"
 ```
 
@@ -124,9 +173,23 @@ The subject must match exactly what GitHub sends, including the case of the envi
 
 Create the environment, then set its variables:
 
+*Bash*
+
 ```bash
 gh api -X PUT "repos/{owner}/{repo}/environments/Dev"
 gh variable set AZURE_CLIENT_ID --env Dev \
+  --body "$(az identity show --resource-group="$rg" -n id-todo-pipeline --query clientId -o tsv)"
+gh variable set AZURE_TENANT_ID --env Dev --body "$(az account show --query tenantId -o tsv)"
+gh variable set AZURE_SUBSCRIPTION_ID --env Dev --body "$(az account show --query id -o tsv)"
+gh variable set AZURE_RESOURCE_GROUP --env Dev --body "$rg"
+gh variable set APP_ENVIRONMENT --env Dev --body Dev
+```
+
+*PowerShell*
+
+```powershell
+gh api -X PUT "repos/{owner}/{repo}/environments/Dev"
+gh variable set AZURE_CLIENT_ID --env Dev `
   --body "$(az identity show --resource-group="$rg" -n id-todo-pipeline --query clientId -o tsv)"
 gh variable set AZURE_TENANT_ID --env Dev --body "$(az account show --query tenantId -o tsv)"
 gh variable set AZURE_SUBSCRIPTION_ID --env Dev --body "$(az account show --query id -o tsv)"
@@ -149,6 +212,8 @@ These are variables, not secrets: the pipeline needs no secret. A change applies
 
 Changing `AZURE_RESOURCE_GROUP` on an environment that is already deployed creates a new, empty app in the other group, at a new address. The existing app and its data stay in the previous group. The same applies to `AZURE_SUBSCRIPTION_ID` and `AZURE_TENANT_ID`, for example to move to another tenant. Before following all the steps again for the new group, delete the variables that only suit the previous site, ignoring the error if one is not set:
 
+*Bash and PowerShell*
+
 ```bash
 gh variable delete ENTRA_CLIENT_ID --env Dev
 gh variable delete CUSTOM_DOMAIN --env Dev
@@ -162,6 +227,8 @@ It is recommended to restrict each environment to its branch, in *Settings > Env
 
 Optionally, check the configuration without deploying anything:
 
+*Bash and PowerShell*
+
 ```bash
 gh workflow run azure-iac.yml --ref dev
 ```
@@ -169,6 +236,8 @@ gh workflow run azure-iac.yml --ref dev
 Then merge a pull request into `dev`. The summary of the workflow run shows the address of the site.
 
 To deploy again without a new pull request, such as after changing a variable, rerun the last deployment. This lists the runs with their ids:
+
+*Bash and PowerShell*
 
 ```bash
 gh run list --workflow azure-iac.yml --branch dev --event push
@@ -179,10 +248,23 @@ gh run rerun <id of the last deployment run>
 
 Until this is done, the site is online but nobody can sign in. The environment must be deployed first, because the address of its site is part of the app registration.
 
+*Bash*
+
 ```bash
 az deployment group create --resource-group="$rg" -f infra/identity.bicep \
   --parameters appEnvironment="$(gh variable get APP_ENVIRONMENT --env Dev)" \
     customDomain="$(gh variable get CUSTOM_DOMAIN --env Dev)" \
+  --query properties.outputs.clientId.value -o tsv
+gh variable set ENTRA_CLIENT_ID --env Dev --body <client id printed above>
+gh run rerun <id of the last deployment run>
+```
+
+*PowerShell*
+
+```powershell
+az deployment group create --resource-group="$rg" -f infra/identity.bicep `
+  --parameters appEnvironment="$(gh variable get APP_ENVIRONMENT --env Dev)" `
+    customDomain="$(gh variable get CUSTOM_DOMAIN --env Dev)" `
   --query properties.outputs.clientId.value -o tsv
 gh variable set ENTRA_CLIENT_ID --env Dev --body <client id printed above>
 gh run rerun <id of the last deployment run>
@@ -198,12 +280,16 @@ The site can also be reached at a subdomain that you own, such as `todo.example.
 
 1. Deploy the environment first, then get the default address of its site:
 
+   *Bash and PowerShell*
+
    ```bash
    az staticwebapp list --resource-group="$rg" --query "[].defaultHostname" -o tsv
    ```
 
 2. At your DNS provider, create a CNAME record from the subdomain to that address, without any proxy. Check that it is visible with `nslookup -type=CNAME todo.example.com`: the deployment fails until it is.
 3. Let the pipeline identity follow the progress of the operation that adds the domain. Azure reports it at the level of the subscription, where the roles of [step 1](#1-prepare-azure) do not apply. Create the following role if it does not already exist in the tenant; both environments can reuse it when they share a subscription. If the role already exists, skip creation. When using another subscription in the same tenant, first add that subscription to the existing role's `AssignableScopes` with `az role definition update`, preserving its other scopes: role names must be unique within the tenant.
+
+   *Bash*
 
    ```bash
    subscription="/subscriptions/$(az account show --query id -o tsv)"
@@ -215,7 +301,23 @@ The site can also be reached at a subdomain that you own, such as `todo.example.
    }'
    ```
 
+   *PowerShell*
+
+   ```powershell
+   $subscription = "/subscriptions/$(az account show --query id -o tsv)"
+   @{
+     Name = "Web Operation Status Reader"
+     Description = "Reads the progress of Microsoft.Web operations."
+     Actions = @("Microsoft.Web/locations/*/read")
+     AssignableScopes = @($subscription)
+   } | ConvertTo-Json | Set-Content role.json
+   az role definition create --role-definition "@role.json"
+   Remove-Item role.json
+   ```
+
    Then assign it to the identity of each environment that has a custom domain. It is read-only, and gives no access to the resource group of the other environment. If the role is not found, wait a minute and try again:
+
+   *Bash*
 
    ```bash
    subscription="/subscriptions/$(az account show --query id -o tsv)"
@@ -224,8 +326,19 @@ The site can also be reached at a subdomain that you own, such as `todo.example.
      --assignee-object-id "$principal" --assignee-principal-type ServicePrincipal
    ```
 
+   *PowerShell*
+
+   ```powershell
+   $subscription = "/subscriptions/$(az account show --query id -o tsv)"
+   $principal = az identity show --resource-group="$rg" -n id-todo-pipeline --query principalId -o tsv
+   az role assignment create --role "Web Operation Status Reader" --scope "$subscription" `
+     --assignee-object-id "$principal" --assignee-principal-type ServicePrincipal
+   ```
+
    Wait about 5 minutes before deploying, for the role to take effect.
 4. Store the domain, without `https://`, in the `CUSTOM_DOMAIN` variable of the GitHub environment, then deploy again:
+
+   *Bash and PowerShell*
 
    ```bash
    gh variable set CUSTOM_DOMAIN --env Dev --body todo.example.com
@@ -271,6 +384,8 @@ The site reads `config.json`, generated by the pipeline with the address of the 
 
 Requires the .NET 11 SDK, Node.js 22 or later, and Docker.
 
+*Bash and PowerShell*
+
 ```bash
 dotnet build api
 docker compose up -d        # Functions host, Cosmos DB and Storage emulators
@@ -283,12 +398,14 @@ No configuration is needed: `docker-compose.yml` contains the settings of the AP
 
 To run the tests:
 
+*Bash and PowerShell*
+
 ```bash
 dotnet test api.tests
 npm test --prefix tools
 ```
 
-After using a new design token or icon, run `npm install && npm run vendor` in `tools/`.
+After using a new design token or icon, run `npm install`, then `npm run vendor`, in `tools/`.
 
 ## Third-party files
 
