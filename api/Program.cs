@@ -11,6 +11,7 @@ using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using TodoApi.Auth;
 using TodoApi.Data;
+using TodoApi.Mcp;
 using TodoApi.Services;
 
 var builder = FunctionsApplication.CreateBuilder(args);
@@ -26,6 +27,7 @@ builder.Services.AddSingleton<ListService>();
 builder.Services.AddSingleton<TaskService>();
 builder.Services.AddSingleton<IDocumentStore, CosmosDocumentStore>();
 builder.Services.AddSingleton<IFileStore, BlobFileStore>();
+builder.Services.AddTodoMcp();
 
 var cosmosOptions = new CosmosClientOptions
 {

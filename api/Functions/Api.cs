@@ -5,6 +5,7 @@ using Microsoft.Azure.Cosmos;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Extensions.Logging;
 using TodoApi.Auth;
+using TodoApi.Mcp;
 using TodoApi.Services;
 
 namespace TodoApi.Functions;
@@ -18,6 +19,7 @@ public sealed class Api(
     WorkspaceService workspaces,
     ListService lists,
     TaskService tasks,
+    McpEndpoint mcp,
     ILogger<Api> logger)
 {
     private const AuthorizationLevel Anonymous = AuthorizationLevel.Anonymous;
@@ -152,6 +154,27 @@ public sealed class Api(
         string listId, string taskId, string attachmentId) =>
         Run(req, user => tasks.DetachAsync(user, listId, taskId, attachmentId));
 
+    /// <summary>Most of the same features, as tools for AI assistants. See <see cref="TodoTools"/>.</summary>
+    [Function("Mcp")]
+    public async Task<IActionResult> Mcp([HttpTrigger(Anonymous, "get", "post", Route = "mcp")] HttpRequest req)
+    {
+        var result = await Handle(req, async user =>
+        {
+            await mcp.HandleAsync(req.HttpContext, user);
+            return new EmptyResult();
+        });
+        if (result is ContentResult { StatusCode: 401 })
+        {
+            req.HttpContext.Response.Headers.WWWAuthenticate = mcp.Challenge;
+        }
+
+        return result;
+    }
+
+    [Function("GetMcpMetadata")]
+    public IActionResult GetMcpMetadata([HttpTrigger(Anonymous, "get", Route = McpEndpoint.MetadataRoute)] HttpRequest req) =>
+        mcp.Metadata is { } metadata ? ToJson(metadata) : new NotFoundResult();
+
     private Task<IActionResult> Run(HttpRequest req, Func<CurrentUser, Task> action) =>
         Handle(req, async user =>
         {
@@ -179,21 +202,18 @@ public sealed class Api(
         {
             return await action(await authenticator.AuthenticateAsync(req.Headers.Authorization));
         }
-        catch (ApiException e)
-        {
-            return ToJson(new { e.Code, e.Message }, e.Status);
-        }
-        catch (Data.ConcurrencyException)
-        {
-            return ToJson(new { Code = "conflict", Message = "The item was changed by someone else. Try again." }, 409);
-        }
-        catch (CosmosException e) when ((int)e.StatusCode == 429)
-        {
-            logger.LogWarning("Cosmos DB throughput exceeded");
-            return ToJson(new { Code = "busy", Message = "The service is busy. Try again in a moment." }, 503);
-        }
         catch (Exception e)
         {
+            if (ApiException.From(e) is { } known)
+            {
+                if (e is CosmosException)
+                {
+                    logger.LogWarning("Cosmos DB throughput exceeded");
+                }
+
+                return ToJson(new { known.Code, known.Message }, known.Status);
+            }
+
             logger.LogError(e, "Unhandled error on {Method} {Path}", req.Method, req.Path);
             return ToJson(new { Code = "internal_error", Message = "Something went wrong." }, 500);
         }

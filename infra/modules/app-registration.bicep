@@ -5,6 +5,11 @@ param displayName string
 param siteUrls string[]
 param identifierUris string[] = []
 
+@description('Applications that can access the tasks of the people who sign in to them, without asking for their consent.')
+param preAuthorizedClientIds string[] = []
+
+var scopeId = guid(uniqueName, 'access_as_user')
+
 resource app 'Microsoft.Graph/applications@v1.0' = {
   uniqueName: uniqueName
   displayName: displayName
@@ -16,7 +21,7 @@ resource app 'Microsoft.Graph/applications@v1.0' = {
     requestedAccessTokenVersion: 2
     oauth2PermissionScopes: [
       {
-        id: guid(uniqueName, 'access_as_user')
+        id: scopeId
         value: 'access_as_user'
         type: 'User'
         isEnabled: true
@@ -26,6 +31,10 @@ resource app 'Microsoft.Graph/applications@v1.0' = {
         userConsentDescription: 'Lets the app read and change your tasks.'
       }
     ]
+    preAuthorizedApplications: map(preAuthorizedClientIds, clientId => {
+      appId: clientId
+      delegatedPermissionIds: [scopeId]
+    })
   }
 }
 

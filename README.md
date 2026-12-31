@@ -6,6 +6,7 @@ A simple web app to replace the deprecating Microsoft ToDo app, hosted in Azure.
 - **Lists**: every task is in one, "Tasks" by default. Lists can be ordered, put in groups, and shared with an invitation link.
 - **My Day**: a private selection of tasks that starts afresh every day, with suggestions.
 - **Categories**: yours, reusable on any task of any list.
+- **GitHub Copilot**: manage your tasks, or import them from another app, by asking Copilot. See [Use with GitHub Copilot](#use-with-github-copilot).
 - English and French, light and dark themes, desktop and mobile.
 
 Each person can have up to 200 lists, 50 groups and 100 categories; each list up to 50 members; each task up to 10 files.
@@ -17,6 +18,8 @@ flowchart LR
   browser[Browser] -->|HTML, CSS, JS| swa[Static Web Apps<br>Free]
   browser -->|sign in| entra[Microsoft Entra ID<br>personal and work accounts]
   browser -->|access token| api[Azure Functions<br>.NET 11, Flex Consumption]
+  copilot[GitHub Copilot] -->|sign in| entra
+  copilot -->|MCP, access token| api
   api -->|managed identity| cosmos[(Cosmos DB)]
   api -->|managed identity| blob[(Blob Storage<br>files)]
 ```
@@ -33,12 +36,54 @@ Choices worth knowing:
 - **The Function App is separate from the static site.** The functions built into Static Web Apps do not support .NET 11, and linking an external app requires the paid plan. The site therefore calls the API directly, with CORS limited to its own addresses.
 - **Files are in Blob Storage**, in the storage account that Azure Functions requires anyway: Cosmos DB documents are limited to 2 MB.
 - **Users are identified by tenant and object id**, never by email address, which can change or be reused. This is why lists are shared with a link.
+- **The MCP server is part of the API**, at `/api/mcp`. Its tools call the same code as the site, as the person who signed in to Copilot, so they have exactly the same rights.
 - **No keys**: the API uses a managed identity, and key access is disabled on Cosmos DB and Storage.
 
 ### Costs
 
 Static Web Apps is free. Functions and Application Insights stay free within their monthly allowances; blob storage costs a few cents per GB.
 Cosmos DB is serverless, billed per request and per GB stored, because its free tier does not exist on internal Microsoft subscriptions. On another subscription, one account can use it: set the `COSMOS_FREE_TIER` variable of an environment to `true` *before* its first deployment, as it cannot be changed on an existing account.
+
+## Use with GitHub Copilot
+
+The API is also an [MCP](https://modelcontextprotocol.io) server. Copilot signs in with your Microsoft account, like the site, and only sees your own tasks and the lists shared with you. The address of the server ends with `/api/mcp`, and is shown in the summary of the deployment. Sign in to the site once before connecting Copilot.
+
+**Visual Studio Code**: run *MCP: Add Server* from the command palette, choose *HTTP*, then enter the address. Or add it to `mcp.json`:
+
+```json
+{
+  "servers": {
+    "todo": { "type": "http", "url": "https://<name of the function app>.azurewebsites.net/api/mcp" }
+  }
+}
+```
+
+**GitHub Copilot CLI**: add the server to `~/.copilot/mcp-config.json`:
+
+```json
+{
+  "mcpServers": {
+    "todo": {
+      "type": "http",
+      "url": "https://<name of the function app>.azurewebsites.net/api/mcp",
+      "oauthClientId": "<MCP client id>",
+      "tools": ["*"]
+    }
+  }
+}
+```
+
+The MCP client id is not a secret. This prints it, once [sign-in is turned on](#4-turn-on-sign-in):
+
+*Bash and PowerShell*
+
+```bash
+az deployment group show --resource-group="$rg" -n identity --query properties.outputs.mcpClientId.value -o tsv
+```
+
+To import tasks, give Copilot an export of the other app, or connect the MCP server of that app too, then ask for example: *Create a list in To Do for each list of this file, and import its tasks with their notes and due dates.*
+
+Copilot can manage tasks, lists, groups, categories and My Day. Sharing lists and handling files can only be done on the site: a text hidden in a task or an imported file must not be able to trick Copilot into giving other people access.
 
 ## Deployment
 
@@ -270,6 +315,8 @@ gh variable set ENTRA_CLIENT_ID --env Dev --body <client id printed above>
 gh run rerun <id of the last deployment run>
 ```
 
+The command also lets [GitHub Copilot](#use-with-github-copilot) sign in, with a second app registration for Copilot CLI. If the environment was deployed before this feature existed, run the `az deployment` command once more.
+
 The app registration is named after `APP_ENVIRONMENT` too. To rename an existing registration, run the `az deployment` command again: it updates the registration in place, and the client id stays the same.
 
 `gh` reports that `CUSTOM_DOMAIN` was not found when the environment has no custom domain: this is expected, and the command continues without it.
@@ -379,6 +426,8 @@ The site reads `config.json`, generated by the pipeline with the address of the 
 | `Public network access is Disabled` | Ask for a policy exemption on the resource group, then deploy again |
 | `ENTRA_CLIENT_ID is not set` | Follow [step 4](#4-turn-on-sign-in) |
 | The sign-in page reports a redirect URI mismatch | Run the `az deployment` command of [step 4](#4-turn-on-sign-in) again, so that the registration has the current addresses |
+| The `az deployment` command of [step 4](#4-turn-on-sign-in) fails on `app-registration-mcp-access` | The tenant does not accept the address of the MCP server as an identifier URI. People can still sign in to the site. Ask an administrator for an exemption, or add `mcp=false` after `--parameters` to finish without GitHub Copilot |
+| GitHub Copilot reports `AADSTS9010010`, `AADSTS500011` or `AADSTS65002` when signing in | Run the `az deployment` command of [step 4](#4-turn-on-sign-in) again, so that the registration has the address of the MCP server |
 
 ## Local development
 
@@ -395,6 +444,8 @@ npm start --prefix tools    # http://localhost:4280
 Locally, any name signs you in; use two browsers to try sharing. That shortcut only exists in Debug builds.
 
 No configuration is needed: `docker-compose.yml` contains the settings of the API, including `LOCAL_COSMOS_CONNECTION`, which turns on the local mode. The local server accepts two optional environment variables, `PORT` (4280 by default) and `API_PORT` (7071 by default, the port published by Docker).
+
+To try the MCP server in Visual Studio Code, use the address `http://localhost:7071/api/mcp` and add `"headers": { "Authorization": "Dev <name>" }` to the server in `mcp.json`.
 
 To run the tests:
 

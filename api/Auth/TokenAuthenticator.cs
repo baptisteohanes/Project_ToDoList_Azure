@@ -28,6 +28,9 @@ public sealed class TokenAuthenticator(
     public const string Authority = "https://login.microsoftonline.com/common/v2.0";
     public const string RequiredScope = "access_as_user";
 
+    /// <summary>The same sign-in, in the version whose metadata MCP clients can verify. Issues the same tokens.</summary>
+    public const string McpAuthority = "https://login.microsoftonline.com/common/oauth21/2026-08";
+
     private readonly JsonWebTokenHandler handler = new() { MapInboundClaims = false };
 
     public async Task<CurrentUser> AuthenticateAsync(string? authorizationHeader)

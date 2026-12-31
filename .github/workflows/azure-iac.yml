@@ -204,6 +204,12 @@ jobs:
             code=$(curl --silent --output reply.json --write-out '%{http_code}' --max-time 30 "$API_URL/workspace" || true)
             if [[ "$code" == "$expected" ]] && jq -e .code reply.json; then
               echo "Deployed to $SITE_URL${CUSTOM_DOMAIN:+ and https://$CUSTOM_DOMAIN}" >> "$GITHUB_STEP_SUMMARY"
+              if [[ -n "$ENTRA_CLIENT_ID" ]]; then
+                # MCP clients refuse to sign in unless the server announces its exact address.
+                curl --fail --silent --show-error "$API_URL/mcp/.well-known/oauth-protected-resource" > mcp.json
+                jq -e --arg url "$API_URL/mcp" '.resource == $url' mcp.json
+                printf '\nMCP server: %s/mcp\n' "$API_URL" >> "$GITHUB_STEP_SUMMARY"
+              fi
               exit 0
             fi
             echo "Attempt $attempt: $code"
