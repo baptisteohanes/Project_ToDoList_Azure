@@ -63,14 +63,19 @@ internal sealed class InMemoryStore : IDocumentStore
             .Where(d => d.Key.Item1 == Collection.Users && ids.Contains(d.Key.Id) && HasType(d.Value.Json, "category"))
             .Select(d => Parse<CategoryDocument>(d.Value)).ToList());
 
-    public Task<int> CountTasksAsync(string listId, bool? completed, string? search)
+    public Task<List<TaskDocument>> PendingMovesAsync(string listId) =>
+        Task.FromResult(FilteredTasks(listId, null, null).Where(t => t.Move is not null).ToList());
+
+    public Task<int> CountTasksAsync(string listId, bool? completed, string? search, IReadOnlyCollection<string> excludedIds)
     {
         TaskQueryPartitions.Add(listId);
-        return Task.FromResult(FilteredTasks(listId, completed, search).Count());
+        return Task.FromResult(FilteredTasks(listId, completed, search).Count(t => !excludedIds.Contains(t.Id)));
     }
 
-    public Task<List<TaskDocument>> QueryTasksAsync(string listId, bool completed, string? search, int skip, int limit) =>
-        Task.FromResult(FilteredTasks(listId, completed, search).OrderByDescending(t => t.Order).Skip(skip).Take(limit).ToList());
+    public Task<List<TaskDocument>> QueryTasksAsync(
+        string listId, bool completed, string? search, int skip, int limit, IReadOnlyCollection<string> excludedIds) =>
+        Task.FromResult(FilteredTasks(listId, completed, search).Where(t => !excludedIds.Contains(t.Id))
+            .OrderByDescending(t => t.Order).Skip(skip).Take(limit).ToList());
 
     public Task<double?> MaxTaskOrderAsync(string listId) =>
         Task.FromResult(FilteredTasks(listId, null, null).Select(t => (double?)t.Order).Max());

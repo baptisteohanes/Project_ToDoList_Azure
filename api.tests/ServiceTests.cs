@@ -192,6 +192,35 @@ public sealed class ServiceTests
         Assert.Null(Assert.Single(await StoredTasksAsync(source, target)).Move);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Paged_tasks_recover_interrupted_moves_and_hide_copies(bool alreadyCopied)
+    {
+        var source = await NewListAsync();
+        var target = await NewListAsync("Target");
+        var task = await NewTaskAsync(source.Id);
+        var original = (await store.ReadAsync<TaskDocument>(Collection.Lists, source.Id, task.Id))!;
+        if (alreadyCopied)
+        {
+            original.Pk = target.Id;
+            await store.CreateAsync(Collection.Lists, original);
+            original.Pk = source.Id;
+        }
+        original.Move = new(target.Id, clock.GetUtcNow());
+        await store.UpsertAsync(Collection.Lists, original);
+
+        var active = await workspaces.ListTasksAsync(Alice, null, null, false, 0, 10);
+        Assert.Equal(1, active.Total);
+        Assert.Single(active.Tasks);
+
+        clock.Offset = TimeSpan.FromMinutes(2);
+        var recovered = await workspaces.ListTasksAsync(Alice, null, null, false, 0, 10);
+        Assert.Equal(1, recovered.Total);
+        Assert.Equal(target.Id, Assert.Single(recovered.Tasks).ListId);
+        Assert.Null(Assert.Single(await StoredTasksAsync(source, target)).Move);
+    }
+
     [Fact]
     public async Task Simultaneous_edits_of_different_fields_are_merged()
     {

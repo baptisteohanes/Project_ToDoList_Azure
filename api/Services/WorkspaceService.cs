@@ -23,6 +23,23 @@ public sealed class WorkspaceService(IDocumentStore store, TimeProvider clock)
         var lists = await store.QueryAsync<ListDocument>(Collection.Lists, "list", ids);
         var authorized = lists.Where(l => l.HasMember(user.Id)).Select(l => l.Id).ToHashSet();
         if (listId is not null && !authorized.Contains(listId)) throw ApiException.NotFound("List");
+        var excluded = new Dictionary<string, List<string>>();
+        foreach (var id in ids.Where(authorized.Contains))
+        {
+            foreach (var task in await store.PendingMovesAsync(id))
+            {
+                if (task.IsMoveInterrupted(clock.GetUtcNow()))
+                {
+                    await store.FinishMoveAsync(task);
+                }
+                else if (authorized.Contains(task.Move!.TargetId)
+                    && await store.ReadAsync<TaskDocument>(Collection.Lists, task.Move.TargetId, task.Id) is not null)
+                {
+                    if (!excluded.TryGetValue(id, out var duplicates)) excluded[id] = duplicates = [];
+                    duplicates.Add(task.Id);
+                }
+            }
+        }
         search = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
         skip = Math.Max(skip, 0);
         limit = Math.Clamp(limit, 1, 200);
@@ -32,7 +49,8 @@ public sealed class WorkspaceService(IDocumentStore store, TimeProvider clock)
         {
             foreach (var completed in includeCompleted ? new[] { false, true } : new[] { false })
             {
-                var count = await store.CountTasksAsync(id, completed, search);
+                var excludedIds = excluded.GetValueOrDefault(id) ?? [];
+                var count = await store.CountTasksAsync(id, completed, search, excludedIds);
                 total += count;
                 if (skip >= count)
                 {
@@ -42,7 +60,7 @@ public sealed class WorkspaceService(IDocumentStore store, TimeProvider clock)
 
                 if (tasks.Count < limit)
                 {
-                    var page = await store.QueryTasksAsync(id, completed, search, skip, limit - tasks.Count);
+                    var page = await store.QueryTasksAsync(id, completed, search, skip, limit - tasks.Count, excludedIds);
                     tasks.AddRange(page.Select(TaskDto.From));
                 }
                 skip = 0;

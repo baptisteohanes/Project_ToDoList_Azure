@@ -30,9 +30,11 @@ public interface IDocumentStore
 
     Task<List<T>> QueryAsync<T>(Collection collection, string type, IReadOnlyCollection<string> pks) where T : Document;
 
-    Task<int> CountTasksAsync(string listId, bool? completed, string? search);
+    Task<List<TaskDocument>> PendingMovesAsync(string listId);
 
-    Task<List<TaskDocument>> QueryTasksAsync(string listId, bool completed, string? search, int skip, int limit);
+    Task<int> CountTasksAsync(string listId, bool? completed, string? search, IReadOnlyCollection<string> excludedIds);
+
+    Task<List<TaskDocument>> QueryTasksAsync(string listId, bool completed, string? search, int skip, int limit, IReadOnlyCollection<string> excludedIds);
 
     Task<double?> MaxTaskOrderAsync(string listId);
 

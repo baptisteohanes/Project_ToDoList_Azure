@@ -119,6 +119,7 @@ resource cosmos 'Microsoft.DocumentDB/databaseAccounts@2024-11-15' = {
               { path: '/completed/?' }
               { path: '/title/?' }
               { path: '/note/?' }
+              { path: '/move/targetId/?' }
             ]
             excludedPaths: [{ path: '/*' }]
           }
