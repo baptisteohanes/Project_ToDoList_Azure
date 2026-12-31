@@ -20,28 +20,32 @@ namespace TodoApi.Mcp;
 /// </summary>
 public sealed class McpEndpoint(IServiceProvider services, IHttpContextAccessor accessor, IConfiguration config)
 {
-    // Under the "api" prefix of the Functions host, so clients find it through the challenge, not at the root of the site.
-    public const string MetadataRoute = "mcp/.well-known/oauth-protected-resource";
+    public const string Route = "mcp";
+
+    // Where RFC 9728 places the metadata of a resource at this route.
+    public const string MetadataRoute = $".well-known/oauth-protected-resource/{Route}";
 
     private readonly Lazy<RequestDelegate> handler = new(() => BuildHandler(services));
 
-    // Microsoft Entra ID requires this exact address to be an identifier URI of the app registration. See identity.bicep.
-    private readonly string? url =
+    private readonly string? site =
         config["ENTRA_CLIENT_ID"] is { Length: > 0 } && config["WEBSITE_HOSTNAME"] is { Length: > 0 } host
-            ? $"https://{host}/api/mcp"
+            ? $"https://{host}"
             : null;
 
-    private string Scope => $"{url}/{TokenAuthenticator.RequiredScope}";
+    // Microsoft Entra ID requires this exact address to be an identifier URI of the app registration. See identity.bicep.
+    private string Url => $"{site}/{Route}";
+
+    private string Scope => $"{Url}/{TokenAuthenticator.RequiredScope}";
 
     /// <summary>Tells clients without a valid token where to sign in (RFC 9728).</summary>
-    public string Challenge => url is null
+    public string Challenge => site is null
         ? "Bearer"
-        : string.Join(" ", "Bearer", $"resource_metadata=\"{url}{MetadataRoute["mcp".Length..]}\", scope=\"{Scope}\"");
+        : string.Join(" ", "Bearer", $"resource_metadata=\"{site}/{MetadataRoute}\", scope=\"{Scope}\"");
 
     /// <summary>Null while sign-in is not configured.</summary>
-    public object? Metadata => url is null ? null : new
+    public object? Metadata => site is null ? null : new
     {
-        resource = url,
+        resource = Url,
         authorization_servers = new[] { TokenAuthenticator.McpAuthority },
         scopes_supported = new[] { Scope },
         bearer_methods_supported = new[] { "header" },

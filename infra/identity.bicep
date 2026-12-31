@@ -71,7 +71,7 @@ module mcpAccess 'modules/app-registration.bicep' = if (mcp) {
     uniqueName: uniqueName
     displayName: fullDisplayName
     siteUrls: siteUrls
-    identifierUris: ['api://${identifier.outputs.clientId}', 'https://${api.properties.defaultHostName}/api/mcp']
+    identifierUris: ['api://${identifier.outputs.clientId}', 'https://${api.properties.defaultHostName}/mcp']
     preAuthorizedClientIds: [
       'aebc6443-996d-45c2-90f0-388ff96faa56' // Visual Studio Code
       mcpClient!.outputs.clientId

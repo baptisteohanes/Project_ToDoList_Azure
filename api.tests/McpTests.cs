@@ -23,7 +23,8 @@ namespace TodoApi.Tests;
 /// <summary>Calls the MCP functions over HTTP with the client of the SDK.</summary>
 public sealed class McpTests : IAsyncLifetime
 {
-    private const string Url = "https://func-todo.example.net/api/mcp";
+    private const string Site = "https://func-todo.example.net";
+    private const string Url = $"{Site}/mcp";
 
     private readonly HttpClient http = new();
     private WebApplication app = null!;
@@ -47,7 +48,7 @@ public sealed class McpTests : IAsyncLifetime
         var challenge = Assert.Single(response.Headers.WwwAuthenticate);
         Assert.Equal("Bearer", challenge.Scheme);
         Assert.Equal(
-            $"resource_metadata=\"{Url}/.well-known/oauth-protected-resource\", scope=\"{Url}/access_as_user\"",
+            $"resource_metadata=\"{Site}/.well-known/oauth-protected-resource/mcp\", scope=\"{Url}/access_as_user\"",
             challenge.Parameter);
     }
 
@@ -243,8 +244,8 @@ public sealed class McpTests : IAsyncLifetime
         builder.Services.AddTodoMcp();
 
         var app = builder.Build();
-        app.Map("/api/mcp", (HttpContext context, Api api) => ExecuteAsync(context, () => api.Mcp(context.Request)));
-        app.Map($"/api/{McpEndpoint.MetadataRoute}", (HttpContext context, Api api) =>
+        app.Map($"/{McpEndpoint.Route}", (HttpContext context, Api api) => ExecuteAsync(context, () => api.Mcp(context.Request)));
+        app.Map($"/{McpEndpoint.MetadataRoute}", (HttpContext context, Api api) =>
             ExecuteAsync(context, () => Task.FromResult(api.GetMcpMetadata(context.Request))));
         await app.StartAsync();
         return app;
@@ -258,9 +259,9 @@ public sealed class McpTests : IAsyncLifetime
         await result.ExecuteResultAsync(new(context, new RouteData(), new ActionDescriptor()));
     }
 
-    private static string Address(WebApplication app) => $"{app.Urls.Single()}/api/mcp";
+    private static string Address(WebApplication app) => $"{app.Urls.Single()}/mcp";
 
-    private static string MetadataAddress(WebApplication app) => $"{app.Urls.Single()}/api/{McpEndpoint.MetadataRoute}";
+    private static string MetadataAddress(WebApplication app) => $"{app.Urls.Single()}/.well-known/oauth-protected-resource/mcp";
 
     private Task<McpClient> ConnectAsync(string user) => McpClient.CreateAsync(new HttpClientTransport(new()
     {

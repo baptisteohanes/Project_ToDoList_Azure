@@ -36,7 +36,7 @@ Choices worth knowing:
 - **The Function App is separate from the static site.** The functions built into Static Web Apps do not support .NET 11, and linking an external app requires the paid plan. The site therefore calls the API directly, with CORS limited to its own addresses.
 - **Files are in Blob Storage**, in the storage account that Azure Functions requires anyway: Cosmos DB documents are limited to 2 MB.
 - **Users are identified by tenant and object id**, never by email address, which can change or be reused. This is why lists are shared with a link.
-- **The MCP server is part of the API**, at `/api/mcp`. Its tools call the same code as the site, as the person who signed in to Copilot, so they have exactly the same rights.
+- **The MCP server is part of the API**, at `/mcp`, while the site calls `/api`. Its tools call the same code as the site, as the person who signed in to Copilot, so they have exactly the same rights.
 - **No keys**: the API uses a managed identity, and key access is disabled on Cosmos DB and Storage.
 
 ### Costs
@@ -46,14 +46,14 @@ Cosmos DB is serverless, billed per request and per GB stored, because its free 
 
 ## Use with GitHub Copilot
 
-The API is also an [MCP](https://modelcontextprotocol.io) server. Copilot signs in with your Microsoft account, like the site, and only sees your own tasks and the lists shared with you. The address of the server ends with `/api/mcp`, and is shown in the summary of the deployment. Sign in to the site once before connecting Copilot.
+The API is also an [MCP](https://modelcontextprotocol.io) server. Copilot signs in with your Microsoft account, like the site, and only sees your own tasks and the lists shared with you. The address of the server ends with `/mcp`, and is shown in the summary of the deployment. Sign in to the site once before connecting Copilot.
 
 **Visual Studio Code**: run *MCP: Add Server* from the command palette, choose *HTTP*, then enter the address. Or add it to `mcp.json`:
 
 ```json
 {
   "servers": {
-    "todo": { "type": "http", "url": "https://<name of the function app>.azurewebsites.net/api/mcp" }
+    "todo": { "type": "http", "url": "https://<name of the function app>.azurewebsites.net/mcp" }
   }
 }
 ```
@@ -65,7 +65,7 @@ The API is also an [MCP](https://modelcontextprotocol.io) server. Copilot signs 
   "mcpServers": {
     "todo": {
       "type": "http",
-      "url": "https://<name of the function app>.azurewebsites.net/api/mcp",
+      "url": "https://<name of the function app>.azurewebsites.net/mcp",
       "oauthClientId": "<MCP client id>",
       "tools": ["*"]
     }
@@ -445,7 +445,7 @@ Locally, any name signs you in; use two browsers to try sharing. That shortcut o
 
 No configuration is needed: `docker-compose.yml` contains the settings of the API, including `LOCAL_COSMOS_CONNECTION`, which turns on the local mode. The local server accepts two optional environment variables, `PORT` (4280 by default) and `API_PORT` (7071 by default, the port published by Docker).
 
-To try the MCP server in Visual Studio Code, use the address `http://localhost:7071/api/mcp` and add `"headers": { "Authorization": "Dev <name>" }` to the server in `mcp.json`.
+To try the MCP server in Visual Studio Code, use the address `http://localhost:7071/mcp` and add `"headers": { "Authorization": "Dev <name>" }` to the server in `mcp.json`.
 
 To run the tests:
 

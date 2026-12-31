@@ -233,3 +233,4 @@ output siteName string = site.name
 output siteUrl string = 'https://${site.properties.defaultHostname}'
 output apiName string = api.name
 output apiUrl string = 'https://${api.properties.defaultHostName}/api'
+output mcpUrl string = 'https://${api.properties.defaultHostName}/mcp'
