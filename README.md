@@ -86,6 +86,18 @@ To import tasks, give Copilot an export of the other app, or connect the MCP ser
 
 Copilot can manage tasks, lists, groups, categories and My Day. Sharing lists and handling files can only be done on the site. Moving a task to a shared list makes its notes and files accessible to that list's members.
 
+### MCP tools
+
+- `get_workspace` returns lists, groups, categories and My Day, without loading all tasks. Call it first to get the ids needed by other tools.
+- `list_tasks` returns `total` and a page of tasks. Use `listId` to select a list, `search` to match titles or notes, and `skip` and `limit` to page through results (`limit` defaults to 100, up to 200). Completed tasks are excluded unless `includeCompleted` is true. Results follow list order, with incomplete tasks first, then descending task order and task id as a tie-breaker.
+- `create_tasks` imports 1–100 tasks into one list (the default list if `listId` is omitted). Tasks keep their input order above existing tasks, with gaps for manual reordering. Each input gets an id or error: a failed task does not roll back successful ones. Check the results and use `list_tasks` before retrying to avoid duplicates. If no reorderable position remains above existing tasks, the tool reports an error rather than creating tied positions.
+- `update_task` changes only supplied fields. Use `clear` to empty `note`, `quantity`, `dueDate` or `assigneeId`. `update_list` and `update_category` also preserve omitted fields.
+- `move_task` takes `listId`, `taskId` and `targetListId`. You must be a member of both lists. The task keeps its note and files, which become accessible to the destination list's members.
+- `delete_task` permanently deletes the task and its files. Use `update_task` to mark a task completed instead.
+- List tools: `create_list`, `update_list`, `delete_list`. Group and sidebar tools: `create_group`, `rename_group`, `delete_group`, `arrange_sidebar`. Category tools: `create_category`, `update_category`, `delete_category`. My Day tools: `add_to_my_day`, `remove_from_my_day`.
+
+MCP uses stateless HTTP at `/mcp`; the site's REST routes remain under `/api`. OAuth protected resource metadata is at `/.well-known/oauth-protected-resource/mcp`, and unauthenticated requests advertise it in `WWW-Authenticate`. The advertised resource is the exact MCP server URL, with scope `<MCP server URL>/access_as_user`.
+
 ## Deployment
 
 GitHub Actions does the deployment, to two independent environments:
@@ -316,7 +328,11 @@ gh variable set ENTRA_CLIENT_ID --env Dev --body <client id printed above>
 gh run rerun <id of the last deployment run>
 ```
 
-The command also lets [GitHub Copilot](#use-with-github-copilot) sign in, with a second app registration for Copilot CLI. If the environment was deployed before this feature existed, run the `az deployment` command once more.
+The command also lets [GitHub Copilot](#use-with-github-copilot) sign in. It adds the exact `/mcp` URL as an identifier URI, preauthorizes Visual Studio Code, and creates a second, public-client app registration for Copilot CLI. If the environment was deployed before this feature existed, rerun the `az deployment` command for each existing environment.
+
+Deploy the updated infrastructure through the pipeline too: `infra/main.bicep` adds the Cosmos DB composite index required for stable task pagination. The deployment summary shows the MCP address, and the post-deployment check verifies the resource advertised by its OAuth metadata.
+
+Sign-in from Copilot against real Entra has not yet been validated. MCP access is registered last so that a tenant refusing the MCP identifier URI should not prevent site sign-in; `mcp=false` skips the MCP registrations.
 
 The app registration is named after `APP_ENVIRONMENT` too. To rename an existing registration, run the `az deployment` command again: it updates the registration in place, and the client id stays the same.
 
