@@ -169,7 +169,8 @@ resource insights 'Microsoft.Insights/components@2020-02-02' = {
 resource site 'Microsoft.Web/staticSites@2024-04-01' = {
   name: 'stapp-todo-${suffix}'
   location: staticSiteLocation
-  sku: { name: 'Free', tier: 'Free' }
+  // Linking the API requires the Standard plan.
+  sku: { name: 'Standard', tier: 'Standard' }
   properties: { stagingEnvironmentPolicy: 'Disabled' }
 
   // Validated with the CNAME record, so the domain can be hosted by any DNS provider.
@@ -177,6 +178,15 @@ resource site 'Microsoft.Web/staticSites@2024-04-01' = {
     name: domain
     properties: { validationMethod: 'cname-delegation' }
   }]
+
+  // Serves the API at /api on the addresses of the site.
+  resource backend 'linkedBackends' = {
+    name: 'api'
+    properties: {
+      backendResourceId: api.id
+      region: location
+    }
+  }
 }
 
 // Flex Consumption: the consumption plan that runs current .NET versions on Linux, with a monthly free grant.
@@ -216,7 +226,8 @@ resource api 'Microsoft.Web/sites@2024-04-01' = {
     }
     siteConfig: {
       minTlsVersion: '1.2'
-      cors: { allowedOrigins: map(concat([site.properties.defaultHostname], customDomains), host => 'https://${host}') }
+      // The site and the API share an address. Explicit, so that a deployment removes the origins allowed earlier.
+      cors: { allowedOrigins: [] }
       appSettings: [
         { name: 'AzureWebJobsStorage__accountName', value: storage.name }
         { name: 'AzureWebJobsStorage__credential', value: 'managedidentity' }
@@ -241,10 +252,34 @@ resource api 'Microsoft.Web/sites@2024-04-01' = {
     name: 'scm'
     properties: { allow: false }
   }
+
+  // Linking makes Azure refuse every request that does not come through the site. This keeps that rule, except for
+  // the MCP server, which the site cannot serve. It does not identify users: the API still checks their tokens.
+  resource auth 'config' = {
+    name: 'authsettingsV2'
+    properties: {
+      platform: { enabled: true }
+      globalValidation: {
+        requireAuthentication: true
+        unauthenticatedClientAction: 'Return401'
+        // Same routes as in api/Mcp/McpEndpoint.cs.
+        excludedPaths: ['/mcp', '/.well-known/oauth-protected-resource/mcp']
+      }
+      identityProviders: {
+        azureStaticWebApps: {
+          enabled: true
+          registration: { clientId: site.properties.defaultHostname }
+        }
+      }
+    }
+    // Linking writes these settings too, so they have to come after it.
+    dependsOn: [site::backend]
+  }
 }
 
 output siteName string = site.name
 output siteUrl string = 'https://${site.properties.defaultHostname}'
 output apiName string = api.name
-output apiUrl string = 'https://${api.properties.defaultHostName}/api'
+@description('Address of the API on the Function App itself, which only accepts requests from the site.')
+output apiDirectUrl string = 'https://${api.properties.defaultHostName}/api'
 output mcpUrl string = 'https://${api.properties.defaultHostName}/mcp'
