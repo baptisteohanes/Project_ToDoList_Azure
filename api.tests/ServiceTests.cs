@@ -38,6 +38,55 @@ public sealed class ServiceTests
     }
 
     [Fact]
+    public async Task Concurrent_imports_reserve_disjoint_reorderable_ranges()
+    {
+        var list = await NewListAsync();
+        await NewTaskAsync(list.Id);
+        double[]? competing = null;
+        store.BeforeNextConditionalWrite = async () => competing = await tasks.ReserveOrdersAsync(Alice, list.Id, 3);
+
+        var reserved = await tasks.ReserveOrdersAsync(Alice, list.Id, 2);
+
+        Assert.NotNull(competing);
+        Assert.True(reserved[1] > competing[0]);
+        var all = reserved.Concat(competing).OrderDescending().ToArray();
+        for (var i = 0; i < all.Length - 1; i++)
+        {
+            var midpoint = (all[i] + all[i + 1]) / 2;
+            Assert.True(midpoint > all[i + 1] && midpoint < all[i]);
+        }
+    }
+
+    [Fact]
+    public async Task Workspace_partition_lookups_are_bounded_and_keep_list_order()
+    {
+        for (var i = 0; i < 12; i++) await NewListAsync($"List {i}");
+        var active = 0;
+        var peak = 0;
+        store.BeforePartitionLookup = async () =>
+        {
+            var current = Interlocked.Increment(ref active);
+            int previous;
+            do
+            {
+                previous = peak;
+                if (previous >= current) break;
+            } while (Interlocked.CompareExchange(ref peak, current, previous) != previous);
+            await Task.Delay(20);
+            Interlocked.Decrement(ref active);
+        };
+
+        var metadata = await workspaces.GetMetadataAsync(Alice);
+        Assert.InRange(peak, 2, 8);
+        Assert.Equal(Enumerable.Range(0, 12).Select(i => $"List {i}"), metadata.Lists.Skip(1).Select(l => l.Name));
+
+        peak = 0;
+        var page = await workspaces.ListTasksAsync(Alice, null, null, true, 0, 10);
+        Assert.InRange(peak, 2, 8);
+        Assert.Equal(0, page.Total);
+    }
+
+    [Fact]
     public async Task Default_list_cannot_be_deleted_or_shared()
     {
         var id = (await workspaces.GetAsync(Alice)).Lists[0].Id;

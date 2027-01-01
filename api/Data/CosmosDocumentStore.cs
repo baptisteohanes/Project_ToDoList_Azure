@@ -99,7 +99,7 @@ public sealed class CosmosDocumentStore(Database database) : IDocumentStore
     public async Task<List<TaskDocument>> QueryTasksAsync(
         string listId, bool completed, string? search, int skip, int limit, IReadOnlyCollection<string> excludedIds)
     {
-        var query = TaskQuery("SELECT *", completed, search, excludedIds, " ORDER BY c.order DESC, c.id ASC OFFSET @skip LIMIT @limit")
+        var query = TaskQuery("SELECT *", completed, search, excludedIds, " ORDER BY c[\"order\"] DESC, c.id ASC OFFSET @skip LIMIT @limit")
             .WithParameter("@skip", skip).WithParameter("@limit", limit);
         using var iterator = lists.GetItemQueryIterator<TaskDocument>(query, requestOptions: new() { PartitionKey = new(listId) });
         var result = new List<TaskDocument>();
@@ -113,19 +113,20 @@ public sealed class CosmosDocumentStore(Database database) : IDocumentStore
 
     public async Task<List<string>> TaskCategoryIdsAsync(IReadOnlyCollection<string> listIds)
     {
-        var result = new HashSet<string>();
-        foreach (var listId in listIds)
+        var results = new System.Collections.Concurrent.ConcurrentBag<string>();
+        await Parallel.ForEachAsync(listIds, new ParallelOptions { MaxDegreeOfParallelism = 8 }, async (listId, _) =>
         {
             var query = new QueryDefinition("SELECT DISTINCT VALUE categoryId FROM c JOIN categoryId IN c.categoryIds WHERE c.type = 'task'");
             using var iterator = lists.GetItemQueryIterator<string>(query, requestOptions: new() { PartitionKey = new(listId) });
-            while (iterator.HasMoreResults) result.UnionWith(await iterator.ReadNextAsync());
-        }
-        return [.. result];
+            while (iterator.HasMoreResults)
+                foreach (var id in await iterator.ReadNextAsync()) results.Add(id);
+        });
+        return [.. results.Distinct()];
     }
 
     public async Task<double?> MaxTaskOrderAsync(string listId)
     {
-        var query = new QueryDefinition("SELECT VALUE MAX(c.order) FROM c WHERE c.type = 'task'");
+        var query = new QueryDefinition("SELECT VALUE MAX(c[\"order\"]) FROM c WHERE c.type = 'task'");
         using var iterator = lists.GetItemQueryIterator<double?>(query, requestOptions: new() { PartitionKey = new(listId) });
         while (iterator.HasMoreResults)
         {

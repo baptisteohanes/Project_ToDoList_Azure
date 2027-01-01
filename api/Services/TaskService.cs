@@ -17,11 +17,32 @@ public sealed class TaskService(
 
     internal static string PathOf(string taskId, string attachmentId) => $"{taskId}/{attachmentId}";
 
-    public async Task<double?> MaxOrderAsync(CurrentUser user, string? listId)
+    public async Task<double[]> ReserveOrdersAsync(CurrentUser user, string? listId, int count)
     {
         listId ??= (await workspaces.GetProfileAsync(user)).DefaultListId;
         await store.RequireListAsync(user, listId);
-        return await store.MaxTaskOrderAsync(listId);
+        var max = await store.MaxTaskOrderAsync(listId);
+        double[] orders = [];
+        _ = await store.MutateAsync<ListDocument>(Collection.Lists, listId, listId, list =>
+        {
+            if (!list.HasMember(user.Id)) throw ApiException.NotFound("List");
+            var order = max is null && list.ReservedTaskOrder is null
+                ? (clock.GetUtcNow() - OrderEpoch).TotalMilliseconds - 1000
+                : Math.Max(max ?? double.MinValue, list.ReservedTaskOrder ?? double.MinValue);
+            orders = new double[count];
+            for (var i = count - 1; i >= 0; i--)
+            {
+                var increment = Math.Max(1000, (Math.BitIncrement(order) - order) * 1024);
+                var next = order + increment;
+                var midpoint = (order + next) / 2;
+                if (!double.IsFinite(next) || !double.IsFinite(midpoint) || midpoint <= order || midpoint >= next)
+                    throw ApiException.BadRequest("No reorderable task order is available above the existing tasks.");
+                orders[i] = next;
+                order = next;
+            }
+            list.ReservedTaskOrder = order;
+        }) ?? throw ApiException.NotFound("List");
+        return orders;
     }
 
     /// <summary>Creates a task from the same fields as <see cref="UpdateAsync"/>, in the default list if none is given.</summary>

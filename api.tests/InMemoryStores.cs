@@ -12,6 +12,7 @@ internal sealed class InMemoryStore : IDocumentStore
 
     /// <summary>Runs once, just before the next replace or conditional delete, to simulate a concurrent writer.</summary>
     public Func<Task>? BeforeNextConditionalWrite { get; set; }
+    public Func<Task>? BeforePartitionLookup { get; set; }
 
     public List<string> TaskQueryPartitions { get; } = [];
     public int FullTaskQueries { get; private set; }
@@ -67,13 +68,17 @@ internal sealed class InMemoryStore : IDocumentStore
             .Where(d => d.Key.Item1 == Collection.Users && ids.Contains(d.Key.Id) && HasType(d.Value.Json, "category"))
             .Select(d => Parse<CategoryDocument>(d.Value)).ToList());
 
-    public Task<List<TaskDocument>> PendingMovesAsync(string listId) =>
-        Task.FromResult(FilteredTasks(listId, null, null).Where(t => t.Move is not null).ToList());
-
-    public Task<int> CountTasksAsync(string listId, bool? completed, string? search, IReadOnlyCollection<string> excludedIds)
+    public async Task<List<TaskDocument>> PendingMovesAsync(string listId)
     {
-        TaskQueryPartitions.Add(listId);
-        return Task.FromResult(FilteredTasks(listId, completed, search).Count(t => !excludedIds.Contains(t.Id)));
+        if (BeforePartitionLookup is not null) await BeforePartitionLookup();
+        return FilteredTasks(listId, null, null).Where(t => t.Move is not null).ToList();
+    }
+
+    public async Task<int> CountTasksAsync(string listId, bool? completed, string? search, IReadOnlyCollection<string> excludedIds)
+    {
+        if (BeforePartitionLookup is not null) await BeforePartitionLookup();
+        lock (TaskQueryPartitions) TaskQueryPartitions.Add(listId);
+        return FilteredTasks(listId, completed, search).Count(t => !excludedIds.Contains(t.Id));
     }
 
     public Task<List<TaskDocument>> QueryTasksAsync(

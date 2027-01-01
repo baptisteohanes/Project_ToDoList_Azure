@@ -69,32 +69,18 @@ public sealed class TodoTools(
 
         // New tasks go on top, so the last one is created first.
         var results = new CreatedTask[tasks.Count];
-        double? order = null;
-        var seeded = false;
+        double[]? orders = null;
         for (var i = tasks.Count - 1; i >= 0; i--)
         {
             try
             {
                 var body = ToBody(tasks[i]);
                 body["listId"] = listId;
-                if (!seeded)
-                {
-                    order = await taskService.MaxOrderAsync(User, listId);
-                    seeded = true;
-                }
-                if (order is not null)
-                {
-                    var increment = Math.Max(1000, (Math.BitIncrement(order.Value) - order.Value) * 1024);
-                    var next = order.Value + increment;
-                    var midpoint = (order.Value + next) / 2;
-                    if (!double.IsFinite(next) || !double.IsFinite(midpoint) || midpoint <= order || midpoint >= next)
-                        throw ApiException.BadRequest("No reorderable task order is available above the existing tasks.");
-                    body["order"] = next;
-                }
+                orders ??= await taskService.ReserveOrdersAsync(User, listId, tasks.Count);
+                body["order"] = orders[i];
 
                 var task = await taskService.CreateAsync(User, JsonSerializer.SerializeToElement(body));
                 results[i] = new(task.Id, null);
-                order = task.Order;
             }
             catch (Exception e)
             {
