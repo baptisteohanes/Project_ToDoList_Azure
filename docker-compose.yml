@@ -10,11 +10,11 @@ services:
     command: azurite --blobHost 0.0.0.0 --queueHost 0.0.0.0 --tableHost 0.0.0.0 --skipApiVersionCheck
 
   api:
-    image: mcr.microsoft.com/azure-functions/dotnet-isolated:4-dotnet-isolated11.0
+    image: mcr.microsoft.com/azure-functions/dotnet-isolated:4-dotnet-isolated10.0
     depends_on: [cosmos, azurite]
     restart: on-failure
     ports: ["7071:80"]
-    volumes: ["./api/bin/Debug/net11.0:/home/site/wwwroot:ro"]
+    volumes: ["./api/bin/Debug/net10.0:/home/site/wwwroot:ro"]
     environment:
       FUNCTIONS_WORKER_RUNTIME: dotnet-isolated
       AzureWebJobsStorage: UseDevelopmentStorage=true;DevelopmentStorageProxyUri=http://azurite
