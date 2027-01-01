@@ -17,7 +17,7 @@ param customDomain string = ''
 param cosmosFreeTier bool = false
 
 @description('.NET version of the Functions runtime. Must match TargetFramework in api/TodoApi.csproj.')
-param dotnetVersion string = '11.0'
+param dotnetVersion string = '10.0'
 
 var suffix = uniqueString(resourceGroup().id)
 var deploymentContainer = 'deployments'
