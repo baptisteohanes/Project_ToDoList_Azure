@@ -70,7 +70,11 @@ public sealed class WorkspaceService(IDocumentStore store, TimeProvider clock)
         return (total, tasks);
     }
 
-    public async Task<WorkspaceDto> GetAsync(CurrentUser user)
+    public Task<WorkspaceDto> GetAsync(CurrentUser user) => GetAsync(user, true);
+
+    public Task<WorkspaceDto> GetMetadataAsync(CurrentUser user) => GetAsync(user, false);
+
+    private async Task<WorkspaceDto> GetAsync(CurrentUser user, bool includeTasks)
     {
         var profile = await GetProfileAsync(user);
         var placements = profile.Lists.ToDictionary(p => p.ListId, p => p.GroupId);
@@ -82,11 +86,24 @@ public sealed class WorkspaceService(IDocumentStore store, TimeProvider clock)
         await Task.WhenAll(listsTask, categoriesTask, myDayTask);
 
         var lists = (await listsTask).Where(l => l.HasMember(user.Id)).ToDictionary(l => l.Id);
-        var tasks = await GetTasksAsync(lists.Keys);
+        var tasks = includeTasks ? await GetTasksAsync(lists.Keys) : [];
         var categories = await categoriesTask;
 
         var ownIds = categories.Select(c => c.Id).ToHashSet();
-        var foreignIds = tasks.SelectMany(t => t.CategoryIds).Where(id => !ownIds.Contains(id)).Distinct().ToList();
+        if (!includeTasks)
+        {
+            foreach (var id in lists.Keys)
+            {
+                foreach (var task in await store.PendingMovesAsync(id))
+                {
+                    if (task.IsMoveInterrupted(clock.GetUtcNow())) await store.FinishMoveAsync(task);
+                }
+            }
+        }
+        var categoryIds = includeTasks
+            ? tasks.SelectMany(t => t.CategoryIds)
+            : await store.TaskCategoryIdsAsync(lists.Keys);
+        var foreignIds = categoryIds.Where(id => !ownIds.Contains(id)).Distinct().ToList();
         if (foreignIds.Count > 0)
         {
             categories.AddRange(await store.FindCategoriesAsync(foreignIds));

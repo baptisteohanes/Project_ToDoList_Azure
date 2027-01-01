@@ -106,6 +106,7 @@ public sealed class McpTests : IAsyncLifetime
         await CallAsync(alice, "create_tasks", new() { ["listId"] = listId, ["tasks"] = new[] { new { title = "Secret" } } });
 
         Assert.Equal("Alice", (await CallAsync(alice, "get_workspace")).GetProperty("user").GetProperty("name").GetString());
+        Assert.Equal(0, ((InMemoryStore)app.Services.GetRequiredService<IDocumentStore>()).FullTaskQueries);
         Assert.Equal(1, (await CallAsync(alice, "list_tasks")).GetProperty("total").GetInt32());
         Assert.Equal(0, (await CallAsync(bob, "list_tasks")).GetProperty("total").GetInt32());
         Assert.Equal("List not found.", await FailAsync(bob, "list_tasks", new() { ["listId"] = listId }));
@@ -152,8 +153,49 @@ public sealed class McpTests : IAsyncLifetime
 
         var tasks = (await CallAsync(alice, "list_tasks")).GetProperty("tasks");
         Assert.Equal(["First", "Last", "Existing"], Titles(tasks));
-        Assert.True(tasks[0].GetProperty("order").GetDouble() > tasks[1].GetProperty("order").GetDouble());
-        Assert.True(tasks[1].GetProperty("order").GetDouble() > tasks[2].GetProperty("order").GetDouble());
+        AssertReorderable(tasks[0].GetProperty("order").GetDouble(), tasks[1].GetProperty("order").GetDouble());
+        AssertReorderable(tasks[1].GetProperty("order").GetDouble(), tasks[2].GetProperty("order").GetDouble());
+    }
+
+    [Fact]
+    public async Task Imported_tasks_leave_room_for_reordering()
+    {
+        await using var alice = await ConnectAsync("alice");
+        await CallAsync(alice, "create_tasks", new()
+        {
+            ["tasks"] = new[] { new { title = "First" }, new { title = "Second" }, new { title = "Third" } },
+        });
+
+        var tasks = (await CallAsync(alice, "list_tasks")).GetProperty("tasks");
+        AssertReorderable(tasks[0].GetProperty("order").GetDouble(), tasks[1].GetProperty("order").GetDouble());
+        AssertReorderable(tasks[1].GetProperty("order").GetDouble(), tasks[2].GetProperty("order").GetDouble());
+    }
+
+    [Fact]
+    public async Task Import_reports_when_no_reorderable_order_is_available()
+    {
+        await using var alice = await ConnectAsync("alice");
+        await CallAsync(alice, "create_tasks", new() { ["tasks"] = new[] { new { title = "Existing" } } });
+        var existing = (await CallAsync(alice, "list_tasks")).GetProperty("tasks")[0];
+        await app.Services.GetRequiredService<TaskService>().UpdateAsync(
+            new CurrentUser("alice", "Alice", "alice@example.com"),
+            existing.GetProperty("listId").GetString()!, existing.GetProperty("id").GetString()!,
+            JsonSerializer.SerializeToElement(new { order = double.MaxValue }));
+
+        var result = await CallAsync(alice, "create_tasks", new() { ["tasks"] = new[] { new { title = "New" } } });
+
+        Assert.Contains("No reorderable task order", result[0].GetProperty("error").GetString());
+        Assert.Equal(1, (await CallAsync(alice, "list_tasks")).GetProperty("total").GetInt32());
+    }
+
+    private static void AssertReorderable(double above, double below)
+    {
+        for (var i = 0; i < 8; i++)
+        {
+            var midpoint = (above + below) / 2;
+            Assert.True(midpoint > below && midpoint < above);
+            above = midpoint;
+        }
     }
 
     [Fact]

@@ -14,6 +14,7 @@ internal sealed class InMemoryStore : IDocumentStore
     public Func<Task>? BeforeNextConditionalWrite { get; set; }
 
     public List<string> TaskQueryPartitions { get; } = [];
+    public int FullTaskQueries { get; private set; }
 
     public Task<T?> ReadAsync<T>(Collection collection, string pk, string id) where T : Document =>
         Task.FromResult(documents.TryGetValue((collection, pk, id), out var found) ? Parse<T>(found) : null);
@@ -53,10 +54,13 @@ internal sealed class InMemoryStore : IDocumentStore
     }
 
     public Task<List<T>> QueryAsync<T>(Collection collection, string type, IReadOnlyCollection<string> pks)
-        where T : Document =>
-        Task.FromResult(documents
+        where T : Document
+    {
+        if (type == "task") FullTaskQueries++;
+        return Task.FromResult(documents
             .Where(d => d.Key.Item1 == collection && pks.Contains(d.Key.Pk) && HasType(d.Value.Json, type))
             .Select(d => Parse<T>(d.Value)).ToList());
+    }
 
     public Task<List<CategoryDocument>> FindCategoriesAsync(IReadOnlyCollection<string> ids) =>
         Task.FromResult(documents
@@ -75,7 +79,14 @@ internal sealed class InMemoryStore : IDocumentStore
     public Task<List<TaskDocument>> QueryTasksAsync(
         string listId, bool completed, string? search, int skip, int limit, IReadOnlyCollection<string> excludedIds) =>
         Task.FromResult(FilteredTasks(listId, completed, search).Where(t => !excludedIds.Contains(t.Id))
-            .OrderByDescending(t => t.Order).Skip(skip).Take(limit).ToList());
+            .OrderByDescending(t => t.Order).ThenBy(t => t.Id, StringComparer.Ordinal).Skip(skip).Take(limit).ToList());
+
+    public Task<List<string>> TaskCategoryIdsAsync(IReadOnlyCollection<string> listIds) =>
+        Task.FromResult(documents
+            .Where(d => d.Key.Item1 == Collection.Lists && listIds.Contains(d.Key.Pk) && HasType(d.Value.Json, "task"))
+            .SelectMany(d => JsonDocument.Parse(d.Value.Json).RootElement.GetProperty("categoryIds")
+                .EnumerateArray().Select(id => id.GetString()!))
+            .Distinct().ToList());
 
     public Task<double?> MaxTaskOrderAsync(string listId) =>
         Task.FromResult(FilteredTasks(listId, null, null).Select(t => (double?)t.Order).Max());

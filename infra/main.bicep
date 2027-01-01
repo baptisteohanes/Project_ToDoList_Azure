@@ -122,6 +122,12 @@ resource cosmos 'Microsoft.DocumentDB/databaseAccounts@2024-11-15' = {
               { path: '/move/targetId/?' }
             ]
             excludedPaths: [{ path: '/*' }]
+            compositeIndexes: [
+              [
+                { path: '/order', order: 'descending' }
+                { path: '/id', order: 'ascending' }
+              ]
+            ]
           }
         }
       }

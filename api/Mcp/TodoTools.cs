@@ -39,7 +39,7 @@ public sealed class TodoTools(
     [Description("Gets the user's lists, groups of lists, categories and My Day (tasks picked for a given day), without the tasks.")]
     public async Task<object> GetWorkspace()
     {
-        var workspace = await workspaces.GetAsync(User);
+        var workspace = await workspaces.GetMetadataAsync(User);
         return new { workspace.User, workspace.Groups, workspace.Lists, workspace.Categories, workspace.MyDay };
     }
 
@@ -85,8 +85,11 @@ public sealed class TodoTools(
                 }
                 if (order is not null)
                 {
-                    var next = Math.BitIncrement(order.Value);
-                    if (!double.IsFinite(next)) throw ApiException.BadRequest("No higher task order is available.");
+                    var increment = Math.Max(1000, (Math.BitIncrement(order.Value) - order.Value) * 1024);
+                    var next = order.Value + increment;
+                    var midpoint = (order.Value + next) / 2;
+                    if (!double.IsFinite(next) || !double.IsFinite(midpoint) || midpoint <= order || midpoint >= next)
+                        throw ApiException.BadRequest("No reorderable task order is available above the existing tasks.");
                     body["order"] = next;
                 }
 

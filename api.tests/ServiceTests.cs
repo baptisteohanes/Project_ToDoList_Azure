@@ -222,6 +222,26 @@ public sealed class ServiceTests
     }
 
     [Fact]
+    public async Task Metadata_workspace_recovers_interrupted_moves_before_projecting_categories()
+    {
+        var source = await SharedListAsync();
+        var target = await NewListAsync("Private");
+        var category = await workspaces.CreateCategoryAsync(Alice, new("Urgent", "red"));
+        var task = await NewTaskAsync(source.Id, $$""","categoryIds":["{{category.Id}}"]""");
+        var original = (await store.ReadAsync<TaskDocument>(Collection.Lists, source.Id, task.Id))!;
+        original.Move = new(target.Id, clock.GetUtcNow());
+        await store.UpsertAsync(Collection.Lists, original);
+        clock.Offset = TimeSpan.FromMinutes(2);
+
+        var workspace = await workspaces.GetMetadataAsync(Bob);
+
+        Assert.Empty(workspace.Categories);
+        Assert.Null(await store.ReadAsync<TaskDocument>(Collection.Lists, source.Id, task.Id));
+        Assert.NotNull(await store.ReadAsync<TaskDocument>(Collection.Lists, target.Id, task.Id));
+        Assert.Equal(0, store.FullTaskQueries);
+    }
+
+    [Fact]
     public async Task Simultaneous_edits_of_different_fields_are_merged()
     {
         var list = await NewListAsync();
@@ -288,6 +308,43 @@ public sealed class ServiceTests
         // Bob may keep Alice's category on the task, but cannot spread it elsewhere.
         await tasks.UpdateAsync(Bob, shared.Id, task.Id, Body($$"""{"categoryIds":["{{category.Id}}"]}"""));
         await AssertFails(400, () => tasks.CreateAsync(Bob, Body($$"""{"title":"x","categoryIds":["{{category.Id}}"]}""")));
+    }
+
+    [Fact]
+    public async Task Metadata_workspace_projects_categories_only_from_accessible_lists()
+    {
+        var shared = await SharedListAsync();
+        var other = await NewListAsync("Private");
+        var visible = await workspaces.CreateCategoryAsync(Alice, new("Visible", "red"));
+        var hidden = await workspaces.CreateCategoryAsync(Alice, new("Hidden", "blue"));
+        await NewTaskAsync(shared.Id, $$""","categoryIds":["{{visible.Id}}"]""");
+        await NewTaskAsync(other.Id, $$""","categoryIds":["{{hidden.Id}}"]""");
+
+        var workspace = await workspaces.GetMetadataAsync(Bob);
+
+        Assert.Equal(0, store.FullTaskQueries);
+        Assert.Empty(workspace.Tasks);
+        var category = Assert.Single(workspace.Categories);
+        Assert.Equal(visible.Id, category.Id);
+        Assert.False(category.Editable);
+    }
+
+    [Fact]
+    public async Task Task_pages_use_id_to_break_order_ties()
+    {
+        var created = new List<TaskDto>();
+        for (var i = 0; i < 4; i++)
+            created.Add(await tasks.CreateAsync(Alice, Body("""{"title":"Same","order":123}""")));
+
+        var pageIds = new List<string>();
+        for (var skip = 0; skip < created.Count; skip++)
+        {
+            var page = await workspaces.ListTasksAsync(Alice, created[0].ListId, null, false, skip, 1);
+            Assert.Equal(created.Count, page.Total);
+            pageIds.Add(Assert.Single(page.Tasks).Id);
+        }
+
+        Assert.Equal(created.Select(t => t.Id).Order(StringComparer.Ordinal), pageIds);
     }
 
     [Fact]
