@@ -84,7 +84,7 @@ az deployment group show --resource-group="$rg" -n identity --query properties.o
 
 To import tasks, give Copilot an export of the other app, or connect the MCP server of that app too, then ask for example: *Create a list in To Do for each list of this file, and import its tasks with their notes and due dates.*
 
-Copilot can manage tasks, lists, groups, categories and My Day. Sharing lists and handling files can only be done on the site: a text hidden in a task or an imported file must not be able to trick Copilot into giving other people access.
+Copilot can manage tasks, lists, groups, categories and My Day. Sharing lists and handling files can only be done on the site. Moving a task to a shared list makes its notes and files accessible to that list's members.
 
 ## Deployment
 

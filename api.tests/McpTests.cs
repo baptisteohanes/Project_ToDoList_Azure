@@ -91,7 +91,7 @@ public sealed class McpTests : IAsyncLifetime
         Assert.Equal(
         [
             "add_to_my_day", "arrange_sidebar", "create_category", "create_group", "create_list", "create_tasks",
-            "delete_category", "delete_group", "delete_list", "delete_task", "get_workspace", "list_tasks",
+            "delete_category", "delete_group", "delete_list", "delete_task", "get_workspace", "list_tasks", "move_task",
             "remove_from_my_day", "rename_group", "update_category", "update_list", "update_task",
         ], tools);
     }
@@ -111,6 +111,43 @@ public sealed class McpTests : IAsyncLifetime
         Assert.Equal(0, (await CallAsync(bob, "list_tasks")).GetProperty("total").GetInt32());
         Assert.Equal("List not found.", await FailAsync(bob, "list_tasks", new() { ["listId"] = listId }));
         Assert.Equal("List not found.", await FailAsync(bob, "delete_list", new() { ["listId"] = listId }));
+    }
+
+    [Fact]
+    public async Task Move_task_preserves_notes_and_files_and_respects_list_membership()
+    {
+        await using var alice = await ConnectAsync("alice");
+        await using var bob = await ConnectAsync("bob");
+        var aliceUser = new CurrentUser("alice", "Alice", "alice@example.com");
+        var bobUser = new CurrentUser("bob", "Bob", "bob@example.com");
+        var listService = app.Services.GetRequiredService<ListService>();
+        var taskService = app.Services.GetRequiredService<TaskService>();
+        var workspaceService = app.Services.GetRequiredService<WorkspaceService>();
+        var shared = await listService.CreateAsync(aliceUser, new("Shared", null, null, TaskKind.Action));
+        var invite = await listService.InviteAsync(aliceUser, shared.Id);
+        await listService.JoinAsync(bobUser, new(shared.Id, invite.Token));
+        var bobPrivate = (await workspaceService.GetProfileAsync(bobUser)).DefaultListId;
+        var task = await taskService.CreateAsync(aliceUser, JsonSerializer.SerializeToElement(new { title = "Task", note = "Private note" }));
+        var attached = await taskService.AttachAsync(aliceUser, task.ListId, task.Id, "test.txt", "text/plain", new MemoryStream([1, 2, 3]));
+        var arguments = new Dictionary<string, object?> { ["listId"] = task.ListId, ["taskId"] = task.Id, ["targetListId"] = shared.Id };
+
+        Assert.Equal("List not found.", await FailAsync(bob, "move_task", arguments));
+        Assert.Equal("List not found.", await FailAsync(alice, "move_task", new(arguments) { ["targetListId"] = bobPrivate }));
+
+        var moved = await CallAsync(alice, "move_task", arguments);
+
+        Assert.Equal(shared.Id, moved.GetProperty("listId").GetString());
+        Assert.Equal("Private note", moved.GetProperty("note").GetString());
+        var visible = (await CallAsync(bob, "list_tasks", new() { ["listId"] = shared.Id })).GetProperty("tasks");
+        Assert.Equal("Private note", Assert.Single(visible.EnumerateArray()).GetProperty("note").GetString());
+        var (_, content) = await taskService.OpenAttachmentAsync(bobUser, shared.Id, task.Id, attached.Attachments[0].Id);
+        using (content)
+        {
+            Assert.Equal(1, content.ReadByte());
+            Assert.Equal(2, content.ReadByte());
+            Assert.Equal(3, content.ReadByte());
+        }
+        Assert.Equal(0, (await CallAsync(alice, "list_tasks", new() { ["listId"] = task.ListId })).GetProperty("total").GetInt32());
     }
 
     [Fact]

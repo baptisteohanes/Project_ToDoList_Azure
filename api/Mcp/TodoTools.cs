@@ -12,8 +12,7 @@ using TodoApi.Services;
 namespace TodoApi.Mcp;
 
 /// <summary>
-/// Tools for AI assistants, on top of the same services as the HTTP endpoints. Sharing and files are left out on purpose:
-/// a text hidden in a task must not be able to trick an assistant into giving other people access.
+/// Tools for AI assistants, on top of the same services as the HTTP endpoints. Managing sharing and files is left out.
 /// </summary>
 public sealed class TodoTools(
     WorkspaceService workspaces,
@@ -129,6 +128,11 @@ public sealed class TodoTools(
 
         return taskService.UpdateAsync(User, listId, taskId, JsonSerializer.SerializeToElement(body));
     }
+
+    [McpServerTool(Destructive = true, OpenWorld = false)]
+    [Description("Moves a task, including its note and files, to another list. Members of the destination list can access it.")]
+    public Task<TaskDto> MoveTask(string listId, string taskId, string targetListId) =>
+        taskService.MoveAsync(User, listId, taskId, new(targetListId));
 
     [McpServerTool(Destructive = true, OpenWorld = false)]
     [Description("Deletes a task and its files for good. To mark it as done, use update_task instead.")]
