@@ -16,8 +16,14 @@ jobs:
           persist-credentials: false
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        id: setup-dotnet
         with:
           dotnet-version: 10.0.x
+
+      - name: Pin the installed .NET SDK
+        env:
+          DOTNET_VERSION: ${{ steps.setup-dotnet.outputs.dotnet-version }}
+        run: printf '{"sdk":{"version":"%s"}}\n' "$DOTNET_VERSION" > global.json
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
