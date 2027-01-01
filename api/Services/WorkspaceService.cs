@@ -8,8 +8,83 @@ public sealed class WorkspaceService(IDocumentStore store, TimeProvider clock)
 {
     private const int MaxGroups = 50;
     private const int MaxCategories = 100;
+    private const int LookupConcurrency = 8;
 
-    public async Task<WorkspaceDto> GetAsync(CurrentUser user)
+    public async Task<(int Total, IReadOnlyList<TaskDto> Tasks)> ListTasksAsync(
+        CurrentUser user, string? listId, string? search, bool includeCompleted, int skip, int limit)
+    {
+        var profile = await GetProfileAsync(user);
+        var ids = new[] { profile.DefaultListId }.Concat(profile.Lists.Select(p => p.ListId)).Distinct().ToList();
+        if (listId is not null)
+        {
+            if (!ids.Contains(listId)) throw ApiException.NotFound("List");
+            ids = [listId];
+        }
+
+        var lists = await store.QueryAsync<ListDocument>(Collection.Lists, "list", ids);
+        var authorized = lists.Where(l => l.HasMember(user.Id)).Select(l => l.Id).ToHashSet();
+        if (listId is not null && !authorized.Contains(listId)) throw ApiException.NotFound("List");
+        var authorizedIds = ids.Where(authorized.Contains).ToArray();
+        var excluded = new System.Collections.Concurrent.ConcurrentDictionary<string, List<string>>();
+        await Parallel.ForEachAsync(authorizedIds, new ParallelOptions { MaxDegreeOfParallelism = LookupConcurrency }, async (id, _) =>
+        {
+            var duplicates = new List<string>();
+            foreach (var task in await store.PendingMovesAsync(id))
+            {
+                if (task.IsMoveInterrupted(clock.GetUtcNow()))
+                {
+                    await store.FinishMoveAsync(task);
+                }
+                else if (authorized.Contains(task.Move!.TargetId)
+                    && await store.ReadAsync<TaskDocument>(Collection.Lists, task.Move.TargetId, task.Id) is not null)
+                {
+                    duplicates.Add(task.Id);
+                }
+            }
+            excluded[id] = duplicates;
+        });
+        search = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
+        skip = Math.Max(skip, 0);
+        limit = Math.Clamp(limit, 1, 200);
+        var states = includeCompleted ? new[] { false, true } : new[] { false };
+        var partitions = authorizedIds.SelectMany(id => states.Select(completed => (id, completed))).ToArray();
+        var counts = new int[partitions.Length];
+        await Parallel.ForEachAsync(Enumerable.Range(0, partitions.Length),
+            new ParallelOptions { MaxDegreeOfParallelism = LookupConcurrency }, async (index, _) =>
+            {
+                var (id, completed) = partitions[index];
+                counts[index] = await store.CountTasksAsync(id, completed, search, excluded[id]);
+            });
+        var total = 0;
+        var tasks = new List<TaskDto>();
+        for (var index = 0; index < partitions.Length; index++)
+        {
+            var (id, completed) = partitions[index];
+            var excludedIds = excluded[id];
+            var count = counts[index];
+            total += count;
+            if (skip >= count)
+            {
+                skip -= count;
+                continue;
+            }
+
+            if (tasks.Count < limit)
+            {
+                var page = await store.QueryTasksAsync(id, completed, search, skip, limit - tasks.Count, excludedIds);
+                tasks.AddRange(page.Select(TaskDto.From));
+            }
+            skip = 0;
+        }
+
+        return (total, tasks);
+    }
+
+    public Task<WorkspaceDto> GetAsync(CurrentUser user) => GetAsync(user, true);
+
+    public Task<WorkspaceDto> GetMetadataAsync(CurrentUser user) => GetAsync(user, false);
+
+    private async Task<WorkspaceDto> GetAsync(CurrentUser user, bool includeTasks)
     {
         var profile = await GetProfileAsync(user);
         var placements = profile.Lists.ToDictionary(p => p.ListId, p => p.GroupId);
@@ -21,11 +96,24 @@ public sealed class WorkspaceService(IDocumentStore store, TimeProvider clock)
         await Task.WhenAll(listsTask, categoriesTask, myDayTask);
 
         var lists = (await listsTask).Where(l => l.HasMember(user.Id)).ToDictionary(l => l.Id);
-        var tasks = await GetTasksAsync(lists.Keys);
+        var tasks = includeTasks ? await GetTasksAsync(lists.Keys) : [];
         var categories = await categoriesTask;
 
         var ownIds = categories.Select(c => c.Id).ToHashSet();
-        var foreignIds = tasks.SelectMany(t => t.CategoryIds).Where(id => !ownIds.Contains(id)).Distinct().ToList();
+        if (!includeTasks)
+        {
+            await Parallel.ForEachAsync(lists.Keys, new ParallelOptions { MaxDegreeOfParallelism = LookupConcurrency }, async (id, _) =>
+            {
+                foreach (var task in await store.PendingMovesAsync(id))
+                {
+                    if (task.IsMoveInterrupted(clock.GetUtcNow())) await store.FinishMoveAsync(task);
+                }
+            });
+        }
+        var categoryIds = includeTasks
+            ? tasks.SelectMany(t => t.CategoryIds)
+            : await store.TaskCategoryIdsAsync(lists.Keys);
+        var foreignIds = categoryIds.Where(id => !ownIds.Contains(id)).Distinct().ToList();
         if (foreignIds.Count > 0)
         {
             categories.AddRange(await store.FindCategoriesAsync(foreignIds));
@@ -161,13 +249,22 @@ public sealed class WorkspaceService(IDocumentStore store, TimeProvider clock)
     {
         var name = Validate.Text(request.Name, "name", 50);
         var color = Validate.Color(request.Color);
+        return await UpdateCategoryFieldsAsync(user, categoryId, name, color);
+    }
+
+    public Task<CategoryDto> UpdateCategoryPartialAsync(CurrentUser user, string categoryId, string? name, string? color) =>
+        UpdateCategoryFieldsAsync(user, categoryId, name is null ? null : Validate.Text(name, "name", 50),
+            color is null ? null : Validate.Color(color));
+
+    private async Task<CategoryDto> UpdateCategoryFieldsAsync(CurrentUser user, string categoryId, string? name, string? color)
+    {
         var existing = await GetCategoriesAsync(user);
         RequireOwnCategory(existing, categoryId);
-        EnsureUniqueName(existing.Where(c => c.Id != categoryId), name);
+        if (name is not null) EnsureUniqueName(existing.Where(c => c.Id != categoryId), name);
         var updated = await store.MutateAsync<CategoryDocument>(Collection.Users, user.Id, categoryId, category =>
         {
-            category.Name = name;
-            category.Color = color;
+            if (name is not null) category.Name = name;
+            if (color is not null) category.Color = color;
         });
         return CategoryDto.From(updated ?? throw ApiException.NotFound("Category"), user);
     }

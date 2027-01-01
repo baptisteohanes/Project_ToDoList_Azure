@@ -11,6 +11,7 @@ using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using TodoApi.Auth;
 using TodoApi.Data;
+using TodoApi.Mcp;
 using TodoApi.Services;
 
 var builder = FunctionsApplication.CreateBuilder(args);
@@ -26,6 +27,7 @@ builder.Services.AddSingleton<ListService>();
 builder.Services.AddSingleton<TaskService>();
 builder.Services.AddSingleton<IDocumentStore, CosmosDocumentStore>();
 builder.Services.AddSingleton<IFileStore, BlobFileStore>();
+builder.Services.AddTodoMcp();
 
 var cosmosOptions = new CosmosClientOptions
 {
@@ -70,7 +72,19 @@ if (local)
     // In Azure these are created by the Bicep templates.
     Database database = await app.Services.GetRequiredService<CosmosClient>().CreateDatabaseIfNotExistsAsync(databaseName);
     await database.CreateContainerIfNotExistsAsync(new ContainerProperties("users", "/pk") { DefaultTimeToLive = -1 });
-    await database.CreateContainerIfNotExistsAsync(new ContainerProperties("lists", "/pk"));
+    var lists = await database.CreateContainerIfNotExistsAsync(new ContainerProperties("lists", "/pk"));
+    var properties = (await lists.Container.ReadContainerAsync()).Resource;
+    if (!properties.IndexingPolicy.CompositeIndexes.Any(index => index.Count == 2
+        && index[0].Path == "/order" && index[0].Order == CompositePathSortOrder.Descending
+        && index[1].Path == "/id" && index[1].Order == CompositePathSortOrder.Ascending))
+    {
+        properties.IndexingPolicy.CompositeIndexes.Add(new System.Collections.ObjectModel.Collection<CompositePath>
+        {
+            new() { Path = "/order", Order = CompositePathSortOrder.Descending },
+            new() { Path = "/id", Order = CompositePathSortOrder.Ascending },
+        });
+        await lists.Container.ReplaceContainerAsync(properties);
+    }
     await app.Services.GetRequiredService<BlobContainerClient>().CreateIfNotExistsAsync();
 }
 #endif

@@ -189,6 +189,7 @@ jobs:
         shell: bash
         env:
           API_URL: ${{ steps.infra.outputs.apiUrl }}
+          MCP_URL: ${{ steps.infra.outputs.mcpUrl }}
           SITE_URL: ${{ steps.infra.outputs.siteUrl }}
         run: |
           curl --fail --silent --show-error --retry 10 --retry-delay 6 --retry-all-errors "$SITE_URL/config.json" > config.json
@@ -204,6 +205,12 @@ jobs:
             code=$(curl --silent --output reply.json --write-out '%{http_code}' --max-time 30 "$API_URL/workspace" || true)
             if [[ "$code" == "$expected" ]] && jq -e .code reply.json; then
               echo "Deployed to $SITE_URL${CUSTOM_DOMAIN:+ and https://$CUSTOM_DOMAIN}" >> "$GITHUB_STEP_SUMMARY"
+              if [[ -n "$ENTRA_CLIENT_ID" ]]; then
+                # MCP clients refuse to sign in unless the server announces its exact address.
+                curl --fail --silent --show-error "${MCP_URL%/mcp}/.well-known/oauth-protected-resource/mcp" > mcp.json
+                jq -e --arg url "$MCP_URL" '.resource == $url' mcp.json
+                printf '\nMCP server: %s\n' "$MCP_URL" >> "$GITHUB_STEP_SUMMARY"
+              fi
               exit 0
             fi
             echo "Attempt $attempt: $code"

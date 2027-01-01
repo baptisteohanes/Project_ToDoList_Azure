@@ -12,6 +12,10 @@ internal sealed class InMemoryStore : IDocumentStore
 
     /// <summary>Runs once, just before the next replace or conditional delete, to simulate a concurrent writer.</summary>
     public Func<Task>? BeforeNextConditionalWrite { get; set; }
+    public Func<Task>? BeforePartitionLookup { get; set; }
+
+    public List<string> TaskQueryPartitions { get; } = [];
+    public int FullTaskQueries { get; private set; }
 
     public Task<T?> ReadAsync<T>(Collection collection, string pk, string id) where T : Document =>
         Task.FromResult(documents.TryGetValue((collection, pk, id), out var found) ? Parse<T>(found) : null);
@@ -51,15 +55,53 @@ internal sealed class InMemoryStore : IDocumentStore
     }
 
     public Task<List<T>> QueryAsync<T>(Collection collection, string type, IReadOnlyCollection<string> pks)
-        where T : Document =>
-        Task.FromResult(documents
+        where T : Document
+    {
+        if (type == "task") FullTaskQueries++;
+        return Task.FromResult(documents
             .Where(d => d.Key.Item1 == collection && pks.Contains(d.Key.Pk) && HasType(d.Value.Json, type))
             .Select(d => Parse<T>(d.Value)).ToList());
+    }
 
     public Task<List<CategoryDocument>> FindCategoriesAsync(IReadOnlyCollection<string> ids) =>
         Task.FromResult(documents
             .Where(d => d.Key.Item1 == Collection.Users && ids.Contains(d.Key.Id) && HasType(d.Value.Json, "category"))
             .Select(d => Parse<CategoryDocument>(d.Value)).ToList());
+
+    public async Task<List<TaskDocument>> PendingMovesAsync(string listId)
+    {
+        if (BeforePartitionLookup is not null) await BeforePartitionLookup();
+        return FilteredTasks(listId, null, null).Where(t => t.Move is not null).ToList();
+    }
+
+    public async Task<int> CountTasksAsync(string listId, bool? completed, string? search, IReadOnlyCollection<string> excludedIds)
+    {
+        if (BeforePartitionLookup is not null) await BeforePartitionLookup();
+        lock (TaskQueryPartitions) TaskQueryPartitions.Add(listId);
+        return FilteredTasks(listId, completed, search).Count(t => !excludedIds.Contains(t.Id));
+    }
+
+    public Task<List<TaskDocument>> QueryTasksAsync(
+        string listId, bool completed, string? search, int skip, int limit, IReadOnlyCollection<string> excludedIds) =>
+        Task.FromResult(FilteredTasks(listId, completed, search).Where(t => !excludedIds.Contains(t.Id))
+            .OrderByDescending(t => t.Order).ThenBy(t => t.Id, StringComparer.Ordinal).Skip(skip).Take(limit).ToList());
+
+    public Task<List<string>> TaskCategoryIdsAsync(IReadOnlyCollection<string> listIds) =>
+        Task.FromResult(documents
+            .Where(d => d.Key.Item1 == Collection.Lists && listIds.Contains(d.Key.Pk) && HasType(d.Value.Json, "task"))
+            .SelectMany(d => JsonDocument.Parse(d.Value.Json).RootElement.GetProperty("categoryIds")
+                .EnumerateArray().Select(id => id.GetString()!))
+            .Distinct().ToList());
+
+    public Task<double?> MaxTaskOrderAsync(string listId) =>
+        Task.FromResult(FilteredTasks(listId, null, null).Select(t => (double?)t.Order).Max());
+
+    private IEnumerable<TaskDocument> FilteredTasks(string listId, bool? completed, string? search) =>
+        documents.Where(d => d.Key.Item1 == Collection.Lists && d.Key.Pk == listId && HasType(d.Value.Json, "task"))
+            .Select(d => Parse<TaskDocument>(d.Value))
+            .Where(t => completed is null || t.Completed == completed)
+            .Where(t => search is null || t.Title.Contains(search, StringComparison.OrdinalIgnoreCase)
+                || t.Note?.Contains(search, StringComparison.OrdinalIgnoreCase) == true);
 
     private async Task InterfereAsync()
     {

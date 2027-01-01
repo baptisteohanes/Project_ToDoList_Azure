@@ -112,8 +112,22 @@ resource cosmos 'Microsoft.DocumentDB/databaseAccounts@2024-11-15' = {
           partitionKey: { kind: 'Hash', paths: ['/pk'] }
           indexingPolicy: {
             indexingMode: 'consistent'
-            includedPaths: [{ path: '/pk/?' }, { path: '/type/?' }]
+            includedPaths: [
+              { path: '/pk/?' }
+              { path: '/type/?' }
+              { path: '/order/?' }
+              { path: '/completed/?' }
+              { path: '/title/?' }
+              { path: '/note/?' }
+              { path: '/move/targetId/?' }
+            ]
             excludedPaths: [{ path: '/*' }]
+            compositeIndexes: [
+              [
+                { path: '/order', order: 'descending' }
+                { path: '/id', order: 'ascending' }
+              ]
+            ]
           }
         }
       }
@@ -233,3 +247,4 @@ output siteName string = site.name
 output siteUrl string = 'https://${site.properties.defaultHostname}'
 output apiName string = api.name
 output apiUrl string = 'https://${api.properties.defaultHostName}/api'
+output mcpUrl string = 'https://${api.properties.defaultHostName}/mcp'

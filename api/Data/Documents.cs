@@ -59,6 +59,8 @@ public sealed class ListDocument : Document
     public bool IsDefault { get; set; }
     public List<Member> Members { get; set; } = [];
     public string? InviteToken { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? ReservedTaskOrder { get; set; }
 
     public bool HasMember(string userId) => Members.Any(m => m.UserId == userId);
 }

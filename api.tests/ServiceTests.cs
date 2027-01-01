@@ -38,6 +38,55 @@ public sealed class ServiceTests
     }
 
     [Fact]
+    public async Task Concurrent_imports_reserve_disjoint_reorderable_ranges()
+    {
+        var list = await NewListAsync();
+        await NewTaskAsync(list.Id);
+        double[]? competing = null;
+        store.BeforeNextConditionalWrite = async () => competing = await tasks.ReserveOrdersAsync(Alice, list.Id, 3);
+
+        var reserved = await tasks.ReserveOrdersAsync(Alice, list.Id, 2);
+
+        Assert.NotNull(competing);
+        Assert.True(reserved[1] > competing[0]);
+        var all = reserved.Concat(competing).OrderDescending().ToArray();
+        for (var i = 0; i < all.Length - 1; i++)
+        {
+            var midpoint = (all[i] + all[i + 1]) / 2;
+            Assert.True(midpoint > all[i + 1] && midpoint < all[i]);
+        }
+    }
+
+    [Fact]
+    public async Task Workspace_partition_lookups_are_bounded_and_keep_list_order()
+    {
+        for (var i = 0; i < 12; i++) await NewListAsync($"List {i}");
+        var active = 0;
+        var peak = 0;
+        store.BeforePartitionLookup = async () =>
+        {
+            var current = Interlocked.Increment(ref active);
+            int previous;
+            do
+            {
+                previous = peak;
+                if (previous >= current) break;
+            } while (Interlocked.CompareExchange(ref peak, current, previous) != previous);
+            await Task.Delay(20);
+            Interlocked.Decrement(ref active);
+        };
+
+        var metadata = await workspaces.GetMetadataAsync(Alice);
+        Assert.InRange(peak, 2, 8);
+        Assert.Equal(Enumerable.Range(0, 12).Select(i => $"List {i}"), metadata.Lists.Skip(1).Select(l => l.Name));
+
+        peak = 0;
+        var page = await workspaces.ListTasksAsync(Alice, null, null, true, 0, 10);
+        Assert.InRange(peak, 2, 8);
+        Assert.Equal(0, page.Total);
+    }
+
+    [Fact]
     public async Task Default_list_cannot_be_deleted_or_shared()
     {
         var id = (await workspaces.GetAsync(Alice)).Lists[0].Id;
@@ -192,6 +241,55 @@ public sealed class ServiceTests
         Assert.Null(Assert.Single(await StoredTasksAsync(source, target)).Move);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Paged_tasks_recover_interrupted_moves_and_hide_copies(bool alreadyCopied)
+    {
+        var source = await NewListAsync();
+        var target = await NewListAsync("Target");
+        var task = await NewTaskAsync(source.Id);
+        var original = (await store.ReadAsync<TaskDocument>(Collection.Lists, source.Id, task.Id))!;
+        if (alreadyCopied)
+        {
+            original.Pk = target.Id;
+            await store.CreateAsync(Collection.Lists, original);
+            original.Pk = source.Id;
+        }
+        original.Move = new(target.Id, clock.GetUtcNow());
+        await store.UpsertAsync(Collection.Lists, original);
+
+        var active = await workspaces.ListTasksAsync(Alice, null, null, false, 0, 10);
+        Assert.Equal(1, active.Total);
+        Assert.Single(active.Tasks);
+
+        clock.Offset = TimeSpan.FromMinutes(2);
+        var recovered = await workspaces.ListTasksAsync(Alice, null, null, false, 0, 10);
+        Assert.Equal(1, recovered.Total);
+        Assert.Equal(target.Id, Assert.Single(recovered.Tasks).ListId);
+        Assert.Null(Assert.Single(await StoredTasksAsync(source, target)).Move);
+    }
+
+    [Fact]
+    public async Task Metadata_workspace_recovers_interrupted_moves_before_projecting_categories()
+    {
+        var source = await SharedListAsync();
+        var target = await NewListAsync("Private");
+        var category = await workspaces.CreateCategoryAsync(Alice, new("Urgent", "red"));
+        var task = await NewTaskAsync(source.Id, $$""","categoryIds":["{{category.Id}}"]""");
+        var original = (await store.ReadAsync<TaskDocument>(Collection.Lists, source.Id, task.Id))!;
+        original.Move = new(target.Id, clock.GetUtcNow());
+        await store.UpsertAsync(Collection.Lists, original);
+        clock.Offset = TimeSpan.FromMinutes(2);
+
+        var workspace = await workspaces.GetMetadataAsync(Bob);
+
+        Assert.Empty(workspace.Categories);
+        Assert.Null(await store.ReadAsync<TaskDocument>(Collection.Lists, source.Id, task.Id));
+        Assert.NotNull(await store.ReadAsync<TaskDocument>(Collection.Lists, target.Id, task.Id));
+        Assert.Equal(0, store.FullTaskQueries);
+    }
+
     [Fact]
     public async Task Simultaneous_edits_of_different_fields_are_merged()
     {
@@ -259,6 +357,87 @@ public sealed class ServiceTests
         // Bob may keep Alice's category on the task, but cannot spread it elsewhere.
         await tasks.UpdateAsync(Bob, shared.Id, task.Id, Body($$"""{"categoryIds":["{{category.Id}}"]}"""));
         await AssertFails(400, () => tasks.CreateAsync(Bob, Body($$"""{"title":"x","categoryIds":["{{category.Id}}"]}""")));
+    }
+
+    [Fact]
+    public async Task Metadata_workspace_projects_categories_only_from_accessible_lists()
+    {
+        var shared = await SharedListAsync();
+        var other = await NewListAsync("Private");
+        var visible = await workspaces.CreateCategoryAsync(Alice, new("Visible", "red"));
+        var hidden = await workspaces.CreateCategoryAsync(Alice, new("Hidden", "blue"));
+        await NewTaskAsync(shared.Id, $$""","categoryIds":["{{visible.Id}}"]""");
+        await NewTaskAsync(other.Id, $$""","categoryIds":["{{hidden.Id}}"]""");
+
+        var workspace = await workspaces.GetMetadataAsync(Bob);
+
+        Assert.Equal(0, store.FullTaskQueries);
+        Assert.Empty(workspace.Tasks);
+        var category = Assert.Single(workspace.Categories);
+        Assert.Equal(visible.Id, category.Id);
+        Assert.False(category.Editable);
+    }
+
+    [Fact]
+    public async Task Task_pages_use_id_to_break_order_ties()
+    {
+        var created = new List<TaskDto>();
+        for (var i = 0; i < 4; i++)
+            created.Add(await tasks.CreateAsync(Alice, Body("""{"title":"Same","order":123}""")));
+
+        var pageIds = new List<string>();
+        for (var skip = 0; skip < created.Count; skip++)
+        {
+            var page = await workspaces.ListTasksAsync(Alice, created[0].ListId, null, false, skip, 1);
+            Assert.Equal(created.Count, page.Total);
+            pageIds.Add(Assert.Single(page.Tasks).Id);
+        }
+
+        Assert.Equal(created.Select(t => t.Id).Order(StringComparer.Ordinal), pageIds);
+    }
+
+    [Fact]
+    public async Task Partial_list_and_category_updates_keep_concurrent_changes()
+    {
+        var list = await lists.CreateAsync(Alice, new("Food", "🍎", null, TaskKind.Action));
+        var category = await workspaces.CreateCategoryAsync(Alice, new("Old", "red"));
+        store.BeforeNextConditionalWrite = async () =>
+        {
+            await store.MutateAsync<ListDocument>(Collection.Lists, list.Id, list.Id, l =>
+            {
+                l.Icon = "🍇";
+                l.DefaultTaskType = TaskKind.Shopping;
+            });
+        };
+        var updatedList = await lists.UpdatePartialAsync(Alice, list.Id, "New", null, null);
+        Assert.Equal(("New", "🍇", TaskKind.Shopping), (updatedList.Name, updatedList.Icon, updatedList.DefaultTaskType));
+
+        store.BeforeNextConditionalWrite = async () =>
+            await store.MutateAsync<CategoryDocument>(Collection.Users, Alice.Id, category.Id, c => c.Name = "Concurrent");
+        var updatedCategory = await workspaces.UpdateCategoryPartialAsync(Alice, category.Id, null, "blue");
+        Assert.Equal(("Concurrent", "blue"), (updatedCategory.Name, updatedCategory.Color));
+    }
+
+    [Fact]
+    public async Task Task_pages_use_only_authorized_partitions_and_keep_list_order()
+    {
+        var shared = await SharedListAsync();
+        var other = await NewListAsync("Other");
+        await NewTaskAsync(shared.Id, ""","title":"Shared milk" """);
+        await NewTaskAsync(other.Id, ""","title":"Other milk" """);
+        store.TaskQueryPartitions.Clear();
+
+        var page = await workspaces.ListTasksAsync(Alice, shared.Id, " milk ", false, 0, 1);
+        Assert.Equal(1, page.Total);
+        Assert.Equal("Shared milk", Assert.Single(page.Tasks).Title);
+        Assert.All(store.TaskQueryPartitions, id => Assert.Equal(shared.Id, id));
+
+        store.TaskQueryPartitions.Clear();
+        var bobPage = await workspaces.ListTasksAsync(Bob, null, "milk", true, 0, 20);
+        Assert.Equal(1, bobPage.Total);
+        Assert.Equal(shared.Id, Assert.Single(bobPage.Tasks).ListId);
+        Assert.DoesNotContain(other.Id, store.TaskQueryPartitions);
+        await AssertFails(404, () => workspaces.ListTasksAsync(Bob, other.Id, null, false, 0, 10));
     }
 
     [Fact]
