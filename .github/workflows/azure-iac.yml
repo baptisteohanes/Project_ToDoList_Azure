@@ -163,14 +163,13 @@ jobs:
         if: success() && github.event_name == 'push'
         shell: bash
         env:
-          API_URL: ${{ steps.infra.outputs.apiUrl }}
           SITE_NAME: ${{ steps.infra.outputs.siteName }}
         run: |
           if [[ -z "$APP_ENVIRONMENT" ]]; then
             echo "::warning::APP_ENVIRONMENT is not set for this environment: the title of the app does not show it. See the README."
           fi
-          jq -n --arg api "$API_URL" --arg client "$ENTRA_CLIENT_ID" --arg environment "$APP_ENVIRONMENT" \
-            '{auth: "entra", clientId: $client, apiBaseUrl: $api, environment: $environment}' > frontend/config.json
+          jq -n --arg client "$ENTRA_CLIENT_ID" --arg environment "$APP_ENVIRONMENT" \
+            '{auth: "entra", clientId: $client, apiBaseUrl: "/api", environment: $environment}' > frontend/config.json
           token=$(az staticwebapp secrets list --resource-group="$RG" --name "$SITE_NAME" --query properties.apiKey -o tsv)
           echo "::add-mask::$token"
           echo "token=$token" >> "$GITHUB_OUTPUT"
@@ -188,12 +187,12 @@ jobs:
         if: success() && github.event_name == 'push'
         shell: bash
         env:
-          API_URL: ${{ steps.infra.outputs.apiUrl }}
+          API_DIRECT_URL: ${{ steps.infra.outputs.apiDirectUrl }}
           MCP_URL: ${{ steps.infra.outputs.mcpUrl }}
           SITE_URL: ${{ steps.infra.outputs.siteUrl }}
         run: |
           curl --fail --silent --show-error --retry 10 --retry-delay 6 --retry-all-errors "$SITE_URL/config.json" > config.json
-          jq -e --arg api "$API_URL" '.apiBaseUrl == $api' config.json
+          jq -e '.apiBaseUrl == "/api"' config.json
 
           # Without a token the API must answer 401, or 503 while sign-in is not configured.
           expected=401
@@ -201,9 +200,21 @@ jobs:
             expected=503
             echo "::warning::ENTRA_CLIENT_ID is not set for this environment: nobody can sign in yet. See the README."
           fi
+
+          # Prints the status, followed by "api" if the API wrote the reply: those of Azure itself have no code.
+          probe() {
+            local status
+            rm -f reply.json
+            status=$(curl --silent --output reply.json --write-out '%{http_code}' --max-time 30 "$1" || true)
+            if jq -e '.code?' reply.json > /dev/null 2>&1; then status+=" api"; fi
+            echo "$status"
+          }
+
           for attempt in {1..20}; do
-            code=$(curl --silent --output reply.json --write-out '%{http_code}' --max-time 30 "$API_URL/workspace" || true)
-            if [[ "$code" == "$expected" ]] && jq -e .code reply.json; then
+            site=$(probe "$SITE_URL/api/workspace")
+            direct=$(probe "$API_DIRECT_URL/workspace")
+            mcp=$(probe "$MCP_URL")
+            if [[ "$site" == "$expected api" && "$direct" =~ ^40[13]$ && "$mcp" == "$expected api" ]]; then
               echo "Deployed to $SITE_URL${CUSTOM_DOMAIN:+ and https://$CUSTOM_DOMAIN}" >> "$GITHUB_STEP_SUMMARY"
               if [[ -n "$ENTRA_CLIENT_ID" ]]; then
                 # MCP clients refuse to sign in unless the server announces its exact address.
@@ -213,8 +224,8 @@ jobs:
               fi
               exit 0
             fi
-            echo "Attempt $attempt: $code"
+            echo "Attempt $attempt: $site through the site, $direct directly, $mcp for MCP"
             sleep 6
           done
-          echo "::error::The API answered $code instead of $expected."
+          echo "::error::Expected '$expected api' through the site, 401 or 403 directly, and '$expected api' for MCP. Got '$site', '$direct' and '$mcp'. See the README."
           exit 1
