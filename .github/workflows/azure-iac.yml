@@ -107,6 +107,12 @@ jobs:
           --parameters cosmosFreeTier="$COSMOS_FREE_TIER" entraClientId="$ENTRA_CLIENT_ID"
           customDomain="$CUSTOM_DOMAIN" --output none
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: success() && github.event_name == 'push'
+        with:
+          name: api
+          path: package
+
       - name: Deploy Bicep
         id: infra
         if: success() && github.event_name == 'push'
@@ -117,6 +123,36 @@ jobs:
             --name "iac-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --mode Incremental \
             --query properties.outputs --output json > outputs.json
           jq -r 'to_entries[] | .key + "=" + .value.value' outputs.json >> "$GITHUB_OUTPUT"
+
+      - name: Deploy the API
+        id: api
+        if: success() && github.event_name == 'push'
+        env:
+          API_NAME: ${{ steps.infra.outputs.apiName }}
+        shell: bash
+        run: |
+          # Keep the new runtime and package cutover together, retrying while the app restarts.
+          for attempt in {1..5}; do
+            if az functionapp deployment source config-zip --resource-group="$RG" --name "$API_NAME" \
+              --src package/api.zip --output none; then
+              exit 0
+            fi
+            if (( attempt < 5 )); then
+              echo "Attempt $attempt failed, trying again in 30 seconds."
+              sleep 30
+            fi
+          done
+          echo "::error::The API could not be deployed after $attempt attempts."
+          exit 1
+
+      - name: Restore the previous Functions runtime after a failed cutover
+        if: failure() && github.event_name == 'push' && (steps.infra.outcome == 'failure' || steps.api.outcome == 'failure')
+        shell: bash
+        run: |
+          az deployment group create --resource-group="$RG" --template-file infra/main.bicep \
+            --parameters cosmosFreeTier="$COSMOS_FREE_TIER" entraClientId="$ENTRA_CLIENT_ID" \
+            customDomain="$CUSTOM_DOMAIN" dotnetVersion=11.0 \
+            --name "runtime-rollback-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --mode Incremental --output none
 
       - name: Check network access
         if: success() && github.event_name == 'push'
@@ -131,32 +167,6 @@ jobs:
               exit 1
             fi
           done < ids.txt
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        if: success() && github.event_name == 'push'
-        with:
-          name: api
-          path: package
-
-      - name: Deploy the API
-        if: success() && github.event_name == 'push'
-        env:
-          API_NAME: ${{ steps.infra.outputs.apiName }}
-        shell: bash
-        run: |
-          # The app restarts after its settings are deployed, and refuses uploads until its identity is available again.
-          for attempt in {1..5}; do
-            if az functionapp deployment source config-zip --resource-group="$RG" --name "$API_NAME" \
-              --src package/api.zip --output none; then
-              exit 0
-            fi
-            if (( attempt < 5 )); then
-              echo "Attempt $attempt failed, trying again in 30 seconds."
-              sleep 30
-            fi
-          done
-          echo "::error::The API could not be deployed after $attempt attempts."
-          exit 1
 
       - name: Prepare the site
         id: site
